@@ -511,34 +511,58 @@ func readRegistryOrder(cacheDir string) []string {
 	return o.Registries
 }
 
+// ValidateAdd reports whether Add would accept name and subdirectory, without
+// changing the config or the cache.
+func (m *Manager) ValidateAdd(name, subdirectory string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lock, err := m.checkAdd(name, subdirectory)
+	if err != nil {
+		return err
+	}
+	return lock.release()
+}
+
+// checkAdd runs the validation shared by Add and ValidateAdd. It takes the
+// config lock and reloads the config, so the duplicate check sees the latest
+// registries. On success the caller owns the returned lock and must release it.
+// The caller must hold m.mu.
+func (m *Manager) checkAdd(name, subdirectory string) (*configLock, error) {
+	if err := ValidateName(name); err != nil {
+		return nil, fmt.Errorf("invalid registry name: %w", err)
+	}
+	if err := validateSubdirectory(subdirectory); err != nil {
+		return nil, err
+	}
+
+	lock, err := m.lockConfig()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range m.config.Registries {
+		if r.Name == name {
+			_ = lock.release()
+			return nil, fmt.Errorf("registry %q already exists", name)
+		}
+	}
+	return lock, nil
+}
+
 // Add registers a new registry with optional token, version, and subdirectory.
 func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if err := ValidateName(name); err != nil {
-		return fmt.Errorf("invalid registry name: %w", err)
-	}
-	if err := validateSubdirectory(subdirectory); err != nil {
-		return err
-	}
-
-	lock, err := m.lockConfig()
+	lock, err := m.checkAdd(name, subdirectory)
 	if err != nil {
 		return err
 	}
 	// Reclaim attributed staging residue before appending. The removal of any
 	// matching name has already been saved, so the sweep deletes rather than
-	// restores it; running before the duplicate check keeps a rejected add from
+	// restores it; running after the checks keeps a rejected add from
 	// mutating the cache. The deletions run after the lock is released.
 	doomed := m.sweepEvictedCaches(time.Now())
 	defer func() { _ = lock.release(); removeResidue(doomed) }()
-
-	for _, r := range m.config.Registries {
-		if r.Name == name {
-			return fmt.Errorf("registry %q already exists", name)
-		}
-	}
 
 	// Build a new slice so the previous config, restored on a save failure, is
 	// not mutated through a shared backing array.
