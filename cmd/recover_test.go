@@ -54,7 +54,7 @@ const recoverCrashRootEnv = "SCBAKE_RECOVER_TEST_CRASH_ROOT"
 // an interrupted `new` lists the project files that recovery would delete,
 // including files written after the crash, and that recovery without --force
 // refuses to delete the project root.
-func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) {
+func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // one linear crash, dry-run, refuse, and force scenario
 	resetFlags()
 	// Earlier tests cancel the command context; cobra keeps it on the subcommand.
 	rootCmd.SetContext(context.Background())
@@ -69,7 +69,7 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) {
 		if err := tx.TrackWrite(created, []byte("partial")); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(created, []byte("partial"), fileutil.FilePerms); err != nil {
+		if err := os.WriteFile(created, []byte("partial"), fileutil.FilePerms); err != nil { //nolint:gosec // root comes from the parent test's own temp dir
 			t.Fatal(err)
 		}
 		fmt.Println("crash-ready")
@@ -82,7 +82,7 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) {
 	if err := os.Mkdir(root, fileutil.DirPerms); err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(os.Args[0], "-test.run=^TestRecoverNewDryRunListsPostCrashFiles$") //nolint:gosec // re-runs this test binary
+	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRecoverNewDryRunListsPostCrashFiles$") //nolint:gosec // re-runs this test binary
 	child.Env = append(os.Environ(), recoverCrashRootEnv+"="+root)
 	var childStderr bytes.Buffer
 	child.Stderr = &childStderr
