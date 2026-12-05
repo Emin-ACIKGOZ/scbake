@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"scbake/internal/util/fileutil"
@@ -128,6 +129,11 @@ func Execute() {
 	err := rootCmd.Execute()
 	stopSignals()
 
+	var flagErr *flagUsageError
+	if errors.As(err, &flagErr) {
+		fmt.Fprint(flagErr.cmd.ErrOrStderr(), flagErr.cmd.UsageString())
+	}
+
 	if code := commandExitCode(err, receivedSignal()); code != fileutil.ExitSuccess {
 		os.Exit(code)
 	}
@@ -174,4 +180,22 @@ func init() {
 	// function is assigned here because it refers back to helpCmd itself.
 	helpCmd.ValidArgsFunction = completeHelpTopics
 	rootCmd.SetHelpCommand(helpCmd)
+
+	// Runtime errors are reported without the usage text. Flag-parse errors
+	// still show usage, printed by Execute after cobra has reported the error.
+	rootCmd.SilenceUsage = true
+	rootCmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		return &flagUsageError{cmd: c, err: err}
+	})
 }
+
+// flagUsageError marks a flag-parse failure so Execute prints the usage of the
+// command that rejected the flag.
+type flagUsageError struct {
+	cmd *cobra.Command
+	err error
+}
+
+func (e *flagUsageError) Error() string { return e.err.Error() }
+
+func (e *flagUsageError) Unwrap() error { return e.err }
