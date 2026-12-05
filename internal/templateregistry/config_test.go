@@ -1,9 +1,12 @@
 package templateregistry
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -400,5 +403,119 @@ func TestTemplateCachePathRejectsTraversal(t *testing.T) {
 		if got := TemplateCachePath("/cache", tc.registry, tc.template); got != "" {
 			t.Errorf("TemplateCachePath(/cache, %q, %q) = %q, want empty", tc.registry, tc.template, got)
 		}
+	}
+}
+
+// TestAddReloadsConfigBeforeSave is a regression test for issue #256: a manager
+// whose in-memory config is stale (another process added a registry after it
+// loaded) must not overwrite that registry when it saves.
+func TestAddReloadsConfigBeforeSave(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	cacheDir := filepath.Join(dir, "cache")
+
+	m1 := NewManagerWithPaths(configPath, cacheDir)
+	m2 := NewManagerWithPaths(configPath, cacheDir)
+	if err := m1.load(); err != nil {
+		t.Fatalf("load m1: %v", err)
+	}
+	if err := m2.load(); err != nil {
+		t.Fatalf("load m2: %v", err)
+	}
+	if err := m1.Add("first", "https://example.com/1", "", "", ""); err != nil {
+		t.Fatalf("Add first: %v", err)
+	}
+	if err := m2.Add("second", "https://example.com/2", "", "", ""); err != nil {
+		t.Fatalf("Add second: %v", err)
+	}
+
+	check := NewManagerWithPaths(configPath, cacheDir)
+	if err := check.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := len(check.List()); got != 2 {
+		t.Fatalf("expected 2 registries after adds from two managers, got %d", got)
+	}
+}
+
+// TestConcurrentAddsKeepEveryRegistry checks the lock across independent
+// managers: every add must survive, and the file must stay valid JSON.
+func TestConcurrentAddsKeepEveryRegistry(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	cacheDir := filepath.Join(dir, "cache")
+
+	const n = 32
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			m := NewManagerWithPaths(configPath, cacheDir)
+			errs <- m.Add(fmt.Sprintf("r%d", i), fmt.Sprintf("https://example.com/%d", i), "", "", "")
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Add: %v", err)
+		}
+	}
+
+	check := NewManagerWithPaths(configPath, cacheDir)
+	if err := check.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := len(check.List()); got != n {
+		t.Fatalf("expected %d registries after concurrent adds, got %d", n, got)
+	}
+}
+
+// TestSavePreservesSymlinkAndMode checks that saving writes through a symlinked
+// config and keeps the existing file mode.
+func TestSavePreservesSymlinkAndMode(t *testing.T) {
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real.json")
+	configPath := filepath.Join(dir, "registries.json")
+	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o640); err != nil { //nolint:gosec // 0640 is the non-default mode this test checks is preserved
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realPath, configPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	fi, err := os.Lstat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("config symlink was replaced by a regular file")
+	}
+	data, err := os.ReadFile(realPath) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "alpha") {
+		t.Fatalf("symlink target not updated: %s", data)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows exposes only a read-only bit, so Stat reports 0666 for a
+		// writable file whatever mode it was created with; POSIX mode bits
+		// cannot be checked there.
+		return
+	}
+	ti, err := os.Stat(realPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ti.Mode().Perm() != 0o640 {
+		t.Fatalf("file mode changed: got %v, want 0640", ti.Mode().Perm())
 	}
 }
