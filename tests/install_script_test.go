@@ -570,7 +570,7 @@ func TestInstallScriptRefusesExistingDirectoryAtBinaryPath(t *testing.T) {
 	stubDir := setupStubBinaries(t)
 	prefix := t.TempDir()
 	target := installedBinaryPath(prefix)
-	if err := os.Mkdir(target, 0o755); err != nil {
+	if err := os.Mkdir(target, 0o750); err != nil {
 		t.Fatalf("create directory at binary path: %v", err)
 	}
 	keep := filepath.Join(target, "keep.txt")
