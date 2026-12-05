@@ -367,29 +367,45 @@ func readRegistryOrder(cacheDir string) []string {
 	return o.Registries
 }
 
-// Add registers a new registry with optional token, version, and subdirectory.
-func (m *Manager) Add(name, url, token, version, subdirectory string) error {
+// ValidateAdd reports whether Add would accept name and subdirectory, without
+// changing the config or the cache.
+func (m *Manager) ValidateAdd(name, subdirectory string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.checkAdd(name, subdirectory)
+}
 
+// checkAdd runs the read-only validation shared by Add and ValidateAdd.
+// The caller must hold m.mu.
+func (m *Manager) checkAdd(name, subdirectory string) error {
 	if err := ValidateName(name); err != nil {
 		return fmt.Errorf("invalid registry name: %w", err)
 	}
 	if err := validateSubdirectory(subdirectory); err != nil {
 		return err
 	}
-
-	// Reclaim attributed staging residue before appending. The removal of any
-	// matching name has already been saved, so the sweep deletes rather than
-	// restores it; running before the duplicate check keeps a rejected add from
-	// mutating the cache.
-	m.sweepEvictedCaches(time.Now())
-
 	for _, r := range m.config.Registries {
 		if r.Name == name {
 			return fmt.Errorf("registry %q already exists", name)
 		}
 	}
+	return nil
+}
+
+// Add registers a new registry with optional token, version, and subdirectory.
+func (m *Manager) Add(name, url, token, version, subdirectory string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.checkAdd(name, subdirectory); err != nil {
+		return err
+	}
+
+	// Reclaim attributed staging residue before appending. The removal of any
+	// matching name has already been saved, so the sweep deletes rather than
+	// restores it; running after the checks keeps a rejected add from
+	// mutating the cache.
+	m.sweepEvictedCaches(time.Now())
 
 	m.config.Registries = append(m.config.Registries, Registry{
 		Name:         name,
