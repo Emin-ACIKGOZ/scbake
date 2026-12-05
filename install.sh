@@ -420,6 +420,14 @@ main() {
 
     log_info "Selecting installation path..."
     INSTALL_DIR=$(determine_install_dir "$INSTALL_DIR")
+
+    # Resolve a relative prefix now, before the cd into the temporary download
+    # directory below; otherwise it would be created under that directory and
+    # deleted on exit.
+    case "$INSTALL_DIR" in
+        /*|[A-Za-z]:*) ;;
+        *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+    esac
     log_info "Location: $INSTALL_DIR"
 
     # Create temporary directory
@@ -433,6 +441,12 @@ main() {
     local binary_name="scbake"
     if [[ "$os_arch" == *"windows"* ]]; then
         binary_name="scbake.exe"
+    fi
+
+    # Refuse an existing directory or symlink at the final path: mv would move
+    # the binary into the directory, or write through the symlink to its target.
+    if [ -L "$INSTALL_DIR/$binary_name" ] || [ -d "$INSTALL_DIR/$binary_name" ]; then
+        die "Refusing to install: '$INSTALL_DIR/$binary_name' exists and is a directory or symlink"
     fi
 
     # Download binary (convert os/arch to filename format: os-arch)
@@ -557,6 +571,11 @@ main() {
         sudo mv "$binary_name" "$INSTALL_DIR/$binary_name" || die "Failed to install"
     else
         mv "$binary_name" "$INSTALL_DIR/$binary_name" || die "Failed to install"
+    fi
+
+    # Verify the binary landed at the requested path before reporting success.
+    if [ ! -f "$INSTALL_DIR/$binary_name" ] || [ -L "$INSTALL_DIR/$binary_name" ]; then
+        die "Install verification failed: '$INSTALL_DIR/$binary_name' is not a regular file"
     fi
 
     log_success "Installation complete! ✨"
