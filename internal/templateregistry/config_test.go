@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -503,6 +504,12 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "alpha") {
 		t.Fatalf("symlink target not updated: %s", data)
+	}
+	if runtime.GOOS == "windows" {
+		// Windows exposes only a read-only bit, so Stat reports 0666 for a
+		// writable file whatever mode it was created with; POSIX mode bits
+		// cannot be checked there.
+		return
 	}
 	ti, err := os.Stat(realPath)
 	if err != nil {
