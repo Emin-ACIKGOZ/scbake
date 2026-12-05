@@ -4,10 +4,20 @@
 package cmd
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"scbake/internal/filesystem/transaction"
+	"scbake/internal/util/fileutil"
 )
 
 // TestRecoverCommandHonorsCanceledContext verifies that `recover` returns the
@@ -31,5 +41,107 @@ func TestRecoverCommandHonorsCanceledContext(t *testing.T) {
 	}
 	if strings.Contains(output, "No interrupted transaction found") {
 		t.Errorf("recover reported no transaction after cancellation: %q", output)
+	}
+}
+
+// recoverCrashRootEnv names the project root that a child test process must
+// interrupt. The child leaves an uncommitted `new` transaction behind, reports
+// readiness, and then blocks until the parent kills it with Process.Kill, which
+// is what SIGKILL does to the on-disk state.
+const recoverCrashRootEnv = "SCBAKE_RECOVER_TEST_CRASH_ROOT"
+
+// TestRecoverNewDryRunListsPostCrashFiles verifies that `recover --dry-run` on
+// an interrupted `new` lists the project files that recovery would delete,
+// including files written after the crash, and that recovery without --force
+// refuses to delete the project root.
+func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) {
+	resetFlags()
+	// Earlier tests cancel the command context; cobra keeps it on the subcommand.
+	rootCmd.SetContext(context.Background())
+	recoverCmd.SetContext(context.Background())
+
+	if root := os.Getenv(recoverCrashRootEnv); root != "" {
+		tx, err := transaction.NewWithOptions(root, transaction.Options{RemoveRootOnRecovery: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created := filepath.Join(root, "main.go")
+		if err := tx.TrackWrite(created, []byte("partial")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(created, []byte("partial"), fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println("crash-ready")
+		// The parent kills this process; it must never return normally.
+		time.Sleep(time.Minute)
+		t.Fatal("crash helper was not killed by the parent")
+	}
+
+	root := filepath.Join(t.TempDir(), "demo")
+	if err := os.Mkdir(root, fileutil.DirPerms); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestRecoverNewDryRunListsPostCrashFiles$") //nolint:gosec // re-runs this test binary
+	child.Env = append(os.Environ(), recoverCrashRootEnv+"="+root)
+	var childStderr bytes.Buffer
+	child.Stderr = &childStderr
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ready := false
+	var childStdout strings.Builder
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		childStdout.WriteString(scanner.Text() + "\n")
+		if scanner.Text() == "crash-ready" {
+			ready = true
+			break
+		}
+	}
+	if !ready {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+		t.Fatalf("crash helper did not reach the interrupted state\nstdout: %s\nstderr: %s", childStdout.String(), childStderr.String())
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatalf("kill crash helper: %v", err)
+	}
+	// The kill is the intended outcome, so the wait error is expected.
+	_ = child.Wait()
+
+	if err := os.WriteFile(filepath.Join(root, "POST_CRASH.txt"), []byte("note\n"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
+
+	var dryErr error
+	dryOut := captureStdout(t, func() {
+		dryErr = executeCLI("recover", "--dry-run", root)
+	})
+	if dryErr != nil {
+		t.Fatalf("recover --dry-run error = %v", dryErr)
+	}
+	if !strings.Contains(dryOut, "POST_CRASH.txt") {
+		t.Errorf("recover --dry-run does not list the post-crash file: %q", dryOut)
+	}
+
+	resetFlags()
+	if err := executeCLI("recover", root); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("recover without --force error = %v, want refusal that names --force", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "POST_CRASH.txt")); err != nil {
+		t.Fatalf("refused recover removed the post-crash file: %v", err)
+	}
+
+	resetFlags()
+	if err := executeCLI("recover", "--force", root); err != nil {
+		t.Fatalf("recover --force error = %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("recover --force left project root %s in place: %v", root, err)
 	}
 }

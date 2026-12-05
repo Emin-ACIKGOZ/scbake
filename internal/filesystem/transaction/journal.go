@@ -89,6 +89,9 @@ type PendingTransaction struct {
 	PID        int
 	OwnerStart string
 	Alive      bool
+	// RemovesRoot reports that recovering the transaction deletes the whole
+	// project root, as recovery of an interrupted `new` does.
+	RemovesRoot bool
 }
 
 // ErrIncompleteTransaction identifies a transaction that was interrupted after
@@ -554,10 +557,11 @@ func ListPendingContext(ctx context.Context, rootPath string) ([]PendingTransact
 		}
 
 		pending = append(pending, PendingTransaction{
-			Dir:        dir,
-			PID:        journal.PID,
-			OwnerStart: journal.OwnerStart,
-			Alive:      processAlive(journal.PID, journal.OwnerStart),
+			Dir:         dir,
+			PID:         journal.PID,
+			OwnerStart:  journal.OwnerStart,
+			Alive:       processAlive(journal.PID, journal.OwnerStart),
+			RemovesRoot: journal.RemoveRoot,
 		})
 	}
 
