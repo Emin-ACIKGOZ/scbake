@@ -478,7 +478,7 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	dir := t.TempDir()
 	realPath := filepath.Join(dir, "real.json")
 	configPath := filepath.Join(dir, "registries.json")
-	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o640); err != nil {
+	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o640); err != nil { //nolint:gosec // 0640 is the non-default mode this test checks is preserved
 		t.Fatal(err)
 	}
 	if err := os.Symlink(realPath, configPath); err != nil {
@@ -497,7 +497,7 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	if fi.Mode()&os.ModeSymlink == 0 {
 		t.Fatal("config symlink was replaced by a regular file")
 	}
-	data, err := os.ReadFile(realPath)
+	data, err := os.ReadFile(realPath) //nolint:gosec // test-controlled path
 	if err != nil {
 		t.Fatal(err)
 	}

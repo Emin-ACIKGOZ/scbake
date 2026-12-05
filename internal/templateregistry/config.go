@@ -323,22 +323,9 @@ func (m *Manager) save() error {
 // it, and renames it over path so readers see either the old or the new
 // complete file, never a truncated one.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	// Rename would replace a read-only file, so keep the existing contract that
-	// an existing read-only config cannot be modified.
-	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
-		_ = f.Close()
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	path, err := resolveAtomicTarget(path)
+	if err != nil {
 		return err
-	}
-
-	// Rename replaces the directory entry, so resolve a symlink first to keep
-	// writing through it, as os.WriteFile did.
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return err
-		}
-		path = resolved
 	}
 	// Keep the mode of an existing file; configFilePerm applies only to new files.
 	if fi, err := os.Stat(path); err == nil {
@@ -369,9 +356,28 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmpName, path)
 }
 
+// resolveAtomicTarget returns the file an atomic write should replace. Rename
+// would replace a read-only file and the directory entry of a symlink, so an
+// existing read-only config is rejected and a symlink is resolved first to keep
+// writing through it, as os.WriteFile did.
+func resolveAtomicTarget(path string) (string, error) {
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil { //nolint:gosec // path is the registry config path, not untrusted input
+		_ = f.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return filepath.EvalSymlinks(path)
+	}
+	return path, nil
+}
+
 // configLockTimeout bounds how long a mutation waits for another process to
 // release the registry config lock.
 const configLockTimeout = 10 * time.Second
+
+// configLockPoll is the interval between attempts to acquire the config lock.
+const configLockPoll = 10 * time.Millisecond
 
 // configLockStale is the age after which a lock file is assumed to be left
 // behind by a crashed process and is removed. It exceeds configLockTimeout, so
@@ -389,7 +395,7 @@ func (m *Manager) lockConfig() (func(), error) {
 	lockPath := m.configPath + ".lock"
 	deadline := time.Now().Add(configLockTimeout)
 	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, configFilePerm)
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, configFilePerm) //nolint:gosec // lockPath is derived from the config path, not untrusted input
 		if err == nil {
 			_ = f.Close()
 			break
@@ -405,7 +411,7 @@ func (m *Manager) lockConfig() (func(), error) {
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("timed out waiting for registry config lock %s", lockPath)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(configLockPoll)
 	}
 	unlock := func() { _ = os.Remove(lockPath) }
 	if err := m.load(); err != nil {
