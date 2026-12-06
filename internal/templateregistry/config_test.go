@@ -505,13 +505,19 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	if !strings.Contains(string(data), "alpha") {
 		t.Fatalf("symlink target not updated: %s", data)
 	}
+	assertSavedFileMode(t, realPath)
+}
+
+// assertSavedFileMode checks that path still has the 0640 mode it was created with.
+func assertSavedFileMode(t *testing.T, path string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		// Windows exposes only a read-only bit, so Stat reports 0666 for a
 		// writable file whatever mode it was created with; POSIX mode bits
 		// cannot be checked there.
 		return
 	}
-	ti, err := os.Stat(realPath)
+	ti, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
