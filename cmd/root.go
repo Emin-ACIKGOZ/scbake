@@ -131,7 +131,7 @@ func Execute() {
 
 	var flagErr *flagUsageError
 	if errors.As(err, &flagErr) {
-		fmt.Fprint(flagErr.cmd.ErrOrStderr(), flagErr.cmd.UsageString())
+		_, _ = fmt.Fprint(flagErr.cmd.ErrOrStderr(), flagErr.cmd.UsageString())
 	}
 
 	if code := commandExitCode(err, receivedSignal()); code != fileutil.ExitSuccess {
