@@ -334,6 +334,12 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			// The directory is not writable but the file may be, as with a
+			// config symlinked into a read-only directory. Fall back to an
+			// in-place write, which is what os.WriteFile did before.
+			return writeFileInPlace(path, data, perm)
+		}
 		return err
 	}
 	tmpName := tmp.Name()
@@ -354,6 +360,24 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
+}
+
+// writeFileInPlace truncates and rewrites path without a temp file. It is used
+// only when the directory cannot hold a temp file; it is not atomic.
+func writeFileInPlace(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm) //nolint:gosec // path is the registry config path, not untrusted input
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // resolveAtomicTarget returns the file an atomic write should replace. Rename

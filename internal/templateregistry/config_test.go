@@ -479,7 +479,12 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	dir := t.TempDir()
 	realPath := filepath.Join(dir, "real.json")
 	configPath := filepath.Join(dir, "registries.json")
-	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o640); err != nil { //nolint:gosec // 0640 is the non-default mode this test checks is preserved
+	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Chmod after creating the file: WriteFile applies the umask, so 0640 could
+	// otherwise come out as 0600 under a restrictive umask.
+	if err := os.Chmod(realPath, 0o640); err != nil { //nolint:gosec // 0640 is the non-default mode this test checks is preserved
 		t.Fatal(err)
 	}
 	if err := os.Symlink(realPath, configPath); err != nil {
@@ -506,6 +511,47 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 		t.Fatalf("symlink target not updated: %s", data)
 	}
 	assertSavedFileMode(t, realPath)
+}
+
+// TestSaveSymlinkedConfigInReadOnlyDir checks that a config whose target is
+// writable but sits in a read-only directory can still be saved, as it could
+// before saves used a temp file.
+func TestSaveSymlinkedConfigInReadOnlyDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permission bits")
+	}
+	dir := t.TempDir()
+	roDir := filepath.Join(dir, "ro")
+	if err := os.Mkdir(roDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realPath := filepath.Join(roDir, "real.json")
+	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "registries.json")
+	if err := os.Symlink(realPath, configPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add into read-only dir: %v", err)
+	}
+	data, err := os.ReadFile(realPath) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "alpha") {
+		t.Fatalf("symlink target not updated: %s", data)
+	}
 }
 
 // assertSavedFileMode checks that path still has the 0640 mode it was created with.
