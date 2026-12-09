@@ -425,7 +425,7 @@ main() {
     # directory below; otherwise it would be created under that directory and
     # deleted on exit.
     case "$INSTALL_DIR" in
-        /*|[A-Za-z]:*) ;;
+        /*|[A-Za-z]:[\\/]*) ;;
         *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
     esac
     log_info "Location: $INSTALL_DIR"
