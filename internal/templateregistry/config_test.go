@@ -536,10 +536,10 @@ func TestSaveSymlinkedConfigInReadOnlyDir(t *testing.T) {
 	if err := os.Symlink(realPath, configPath); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := os.Chmod(roDir, 0o555); err != nil {
+	if err := os.Chmod(roDir, 0o555); err != nil { //nolint:gosec // deliberately remove write permission
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore test directory permissions
 
 	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
 	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
