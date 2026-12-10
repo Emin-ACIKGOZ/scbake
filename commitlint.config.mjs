@@ -10,4 +10,13 @@ export default {
     'body-max-line-length': [0, 'always'],
     'footer-max-line-length': [0, 'always'],
   },
+  // Dependabot's generated subject ("Bump ...") starts uppercase, which
+  // config-conventional rejects. The workflow skips Dependabot-authored PRs,
+  // but a human PR that merges master also carries those commits into the PR's
+  // commit list, and the commitlint action lints every commit in that list.
+  // Ignore the generated dependency-bump subject everywhere so that merge does
+  // not fail on commits that were already accepted on master.
+  ignores: [
+    (message) => /^[a-z]+\((?:deps|deps-dev)\): bump /i.test(message),
+  ],
 };

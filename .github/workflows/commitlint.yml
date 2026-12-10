@@ -28,6 +28,12 @@ jobs:
       # sentence-case, which config-conventional rejects. Skip the bot so its
       # otherwise-conventional updates are not blocked; the step is skipped (not
       # the job), so the required check still reports success.
+      #
+      # The config also ignores the generated dependency-bump subject. A human
+      # PR that merges master carries Dependabot commits into the PR's commit
+      # list, and this action lints every commit returned for the PR. Ignoring
+      # the subject there keeps already-accepted master commits from breaking
+      # an unrelated PR.
       - name: Lint commit messages
         if: >-
           github.actor != 'dependabot[bot]' &&
