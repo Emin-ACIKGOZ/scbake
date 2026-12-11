@@ -515,11 +515,8 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	assertSavedFileMode(t, realPath)
 }
 
-// TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange checks that a config
-// whose target sits in a read-only directory is refused with a clear error
-// before anything is written: the target bytes, the symlink, and the in-memory
-// config are all left as they were.
-func TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange(t *testing.T) {
+func newReadOnlySymlinkedConfig(t *testing.T) (string, string, string, []byte) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits are not enforced on Windows")
 	}
@@ -544,19 +541,11 @@ func TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore test directory permissions
+	return dir, realPath, configPath, original
+}
 
-	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
-	err := m.Add("alpha", "https://example.com/a", "", "", "")
-	if err == nil {
-		t.Fatal("Add into read-only dir succeeded, want an error")
-	}
-	if !strings.Contains(err.Error(), "not writable") {
-		t.Fatalf("error %q does not say the directory is not writable", err)
-	}
-	if got := len(m.config.Registries); got != 0 {
-		t.Fatalf("in-memory config not restored after failed save: %d registries", got)
-	}
-
+func assertReadOnlySymlinkedConfigUnchanged(t *testing.T, realPath, configPath string, original []byte) {
+	t.Helper()
 	data, err := os.ReadFile(realPath) //nolint:gosec // test-controlled path
 	if err != nil {
 		t.Fatal(err)
@@ -574,6 +563,27 @@ func TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange(t *testing.T) {
 	if target, err := os.Readlink(configPath); err != nil || target != realPath {
 		t.Fatalf("symlink target changed: %q (err %v), want %q", target, err, realPath)
 	}
+}
+
+// TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange checks that a config
+// whose target sits in a read-only directory is refused with a clear error
+// before anything is written: the target bytes, the symlink, and the in-memory
+// config are all left as they were.
+func TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange(t *testing.T) {
+	dir, realPath, configPath, original := newReadOnlySymlinkedConfig(t)
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	err := m.Add("alpha", "https://example.com/a", "", "", "")
+	if err == nil {
+		t.Fatal("Add into read-only dir succeeded, want an error")
+	}
+	if !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("error %q does not say the directory is not writable", err)
+	}
+	if got := len(m.config.Registries); got != 0 {
+		t.Fatalf("in-memory config not restored after failed save: %d registries", got)
+	}
+
+	assertReadOnlySymlinkedConfigUnchanged(t, realPath, configPath, original)
 }
 
 // TestSaveDanglingSymlinkCreatesTarget checks that a config symlink whose target
