@@ -1,0 +1,85 @@
+package templateregistry
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// configLockTimeout bounds how long a mutation waits for another process to
+// release the registry config lock. It is a variable so tests can shorten it.
+var configLockTimeout = 10 * time.Second
+
+// configLockPoll is the interval between attempts to acquire the config lock.
+const configLockPoll = 10 * time.Millisecond
+
+// errLockBusy reports that another open file holds the registry config lock.
+var errLockBusy = errors.New("registry config lock is held by another process")
+
+// configLock is an exclusive lock on a persistent sidecar file next to the
+// resolved config, held for one load-mutate-save cycle. The OS drops the lock
+// when the holder exits, so a crashed process cannot leave the config locked,
+// and the sidecar is never removed, so nothing races a delete.
+type configLock struct {
+	file   *os.File
+	path   string
+	target string
+}
+
+// acquireConfigLock waits up to configLockTimeout for the exclusive lock on
+// target + ".lock". After locking it checks that the path still names the
+// locked handle; if the file was replaced while waiting, the handle is dropped
+// and the lock is taken again on the new file, so two holders can never lock
+// different inodes at the same path.
+func acquireConfigLock(target string) (*configLock, error) {
+	lockPath := target + ".lock"
+	deadline := time.Now().Add(configLockTimeout)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, configFilePerm) //nolint:gosec // lockPath is derived from the resolved registry config path
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				return nil, fmt.Errorf("registry config directory %s is not writable; the config was not changed: %w", filepath.Dir(lockPath), err)
+			}
+			return nil, fmt.Errorf("opening registry config lock %s: %w", lockPath, err)
+		}
+
+		err = lockFileNonBlocking(f)
+		if err == nil && lockPathMatches(f, lockPath) {
+			return &configLock{file: f, path: lockPath, target: target}, nil
+		}
+		_ = f.Close()
+		if err != nil && !errors.Is(err, errLockBusy) {
+			return nil, fmt.Errorf("locking registry config %s: %w", lockPath, err)
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("timed out waiting for registry config lock %s", lockPath)
+		}
+		time.Sleep(configLockPoll)
+	}
+}
+
+// release unlocks and closes the lock handle. The lock file stays in place.
+// Release is idempotent.
+func (l *configLock) release() error {
+	if l == nil || l.file == nil {
+		return nil
+	}
+	f := l.file
+	l.file = nil
+	unlockErr := unlockFile(f)
+	return errors.Join(unlockErr, f.Close())
+}
+
+// lockPathMatches reports whether the open handle and path still name the same
+// file. Lstat is used so a symlink leaf is never accepted as the locked file.
+func lockPathMatches(f *os.File, path string) bool {
+	locked, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	atPath, err := os.Lstat(path)
+	return err == nil && os.SameFile(locked, atPath)
+}

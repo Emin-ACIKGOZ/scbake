@@ -1,6 +1,7 @@
 package templateregistry
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestRedactURL is a regression test for SCB-034: registry URLs may embed
@@ -513,10 +515,11 @@ func TestSavePreservesSymlinkAndMode(t *testing.T) {
 	assertSavedFileMode(t, realPath)
 }
 
-// TestSaveSymlinkedConfigInReadOnlyDir checks that a config whose target is
-// writable but sits in a read-only directory can still be saved, as it could
-// before saves used a temp file.
-func TestSaveSymlinkedConfigInReadOnlyDir(t *testing.T) {
+// TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange checks that a config
+// whose target sits in a read-only directory is refused with a clear error
+// before anything is written: the target bytes, the symlink, and the in-memory
+// config are all left as they were.
+func TestSaveSymlinkedConfigInReadOnlyDirRefusesWithoutChange(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permission bits are not enforced on Windows")
 	}
@@ -529,7 +532,8 @@ func TestSaveSymlinkedConfigInReadOnlyDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	realPath := filepath.Join(roDir, "real.json")
-	if err := os.WriteFile(realPath, []byte(`{"registries":[]}`), 0o600); err != nil {
+	original := []byte(`{"registries":[]}`)
+	if err := os.WriteFile(realPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	configPath := filepath.Join(dir, "registries.json")
@@ -542,15 +546,119 @@ func TestSaveSymlinkedConfigInReadOnlyDir(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) }) //nolint:gosec // restore test directory permissions
 
 	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
-	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
-		t.Fatalf("Add into read-only dir: %v", err)
+	err := m.Add("alpha", "https://example.com/a", "", "", "")
+	if err == nil {
+		t.Fatal("Add into read-only dir succeeded, want an error")
 	}
+	if !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("error %q does not say the directory is not writable", err)
+	}
+	if got := len(m.config.Registries); got != 0 {
+		t.Fatalf("in-memory config not restored after failed save: %d registries", got)
+	}
+
 	data, err := os.ReadFile(realPath) //nolint:gosec // test-controlled path
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Equal(data, original) {
+		t.Fatalf("target bytes changed: %s", data)
+	}
+	fi, err := os.Lstat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("config symlink was replaced")
+	}
+	if target, err := os.Readlink(configPath); err != nil || target != realPath {
+		t.Fatalf("symlink target changed: %q (err %v), want %q", target, err, realPath)
+	}
+}
+
+// TestSaveDanglingSymlinkCreatesTarget checks that a config symlink whose target
+// does not exist yet is saved through, creating the target, as os.WriteFile did.
+func TestSaveDanglingSymlinkCreatesTarget(t *testing.T) {
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real.json")
+	configPath := filepath.Join(dir, "registries.json")
+	if err := os.Symlink(realPath, configPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add through dangling symlink: %v", err)
+	}
+	fi, err := os.Lstat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("dangling config symlink was replaced by a regular file")
+	}
+	data, err := os.ReadFile(realPath) //nolint:gosec // test-controlled path
+	if err != nil {
+		t.Fatalf("target not created: %v", err)
+	}
 	if !strings.Contains(string(data), "alpha") {
-		t.Fatalf("symlink target not updated: %s", data)
+		t.Fatalf("created target missing registry: %s", data)
+	}
+}
+
+// TestAddIgnoresStaleLockFile checks that a lock file left behind by a crashed
+// process, old and unheld, does not block a mutation.
+func TestAddIgnoresStaleLockFile(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	lockPath := configPath + ".lock"
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	start := time.Now()
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add with stale lock file: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= configLockTimeout {
+		t.Fatalf("Add waited %v on a stale lock file", elapsed)
+	}
+}
+
+// TestAddTimesOutWhileLockHeld checks that a live holder of the config lock is
+// respected: a second mutation waits, then fails with a timeout, and leaves the
+// config unchanged.
+func TestAddTimesOutWhileLockHeld(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+
+	prev := configLockTimeout
+	configLockTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { configLockTimeout = prev })
+
+	holder, err := acquireConfigLock(configPath)
+	if err != nil {
+		t.Fatalf("acquire lock: %v", err)
+	}
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	err = m.Add("alpha", "https://example.com/a", "", "", "")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("Add while lock held: got %v, want timeout", err)
+	}
+	if err := holder.release(); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	if _, statErr := os.Stat(configPath); !os.IsNotExist(statErr) {
+		t.Fatalf("config written while lock was held: %v", statErr)
+	}
+
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add after release: %v", err)
 	}
 }
 

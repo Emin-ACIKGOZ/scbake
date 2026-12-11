@@ -285,7 +285,13 @@ func NewManagerWithPaths(configPath, cacheDir string) *Manager {
 }
 
 func (m *Manager) load() error {
-	data, err := os.ReadFile(m.configPath)
+	return m.loadFrom(m.configPath)
+}
+
+// loadFrom reads the registry config at path into m.config. A missing file is
+// an empty config.
+func (m *Manager) loadFrom(path string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // path is the registry config path, not untrusted input
 	if err != nil {
 		if os.IsNotExist(err) {
 			m.config = Config{}
@@ -293,22 +299,32 @@ func (m *Manager) load() error {
 		}
 		return fmt.Errorf("reading registry config: %w", err)
 	}
-	if err := json.Unmarshal(data, &m.config); err != nil {
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
 		return fmt.Errorf("parsing registry config: %w", err)
 	}
+	m.config = cfg
 	return nil
 }
 
+// save writes the in-memory config to the resolved config path without taking
+// the config lock. Mutations go through saveTo while holding the lock.
 func (m *Manager) save() error {
-	dir := filepath.Dir(m.configPath)
-	if err := os.MkdirAll(dir, configDirPerm); err != nil {
-		return fmt.Errorf("creating config dir: %w", err)
+	target, err := resolveConfigTarget(m.configPath)
+	if err != nil {
+		return err
 	}
+	return m.saveTo(target)
+}
+
+// saveTo writes the in-memory config to target, the resolved path the caller
+// holds the config lock for.
+func (m *Manager) saveTo(target string) error {
 	data, err := json.MarshalIndent(&m.config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling registry config: %w", err)
 	}
-	if err := writeFileAtomic(m.configPath, data, configFilePerm); err != nil {
+	if err := writeFileAtomic(target, data, configFilePerm); err != nil {
 		return fmt.Errorf("writing registry config: %w", err)
 	}
 	// Best effort: record the registry insertion order next to the cache for
@@ -319,26 +335,29 @@ func (m *Manager) save() error {
 	return nil
 }
 
-// writeFileAtomic writes data to a temporary file in the same directory, syncs
-// it, and renames it over path so readers see either the old or the new
-// complete file, never a truncated one.
+// writeFileAtomic writes data to a temporary file in the directory of path,
+// syncs it, and renames it over path, so readers see either the old or the new
+// complete file. path must already be resolved by resolveConfigTarget. An
+// existing file keeps its mode; perm applies only to new files. Every check
+// that can fail runs before the rename, so a refused save leaves path untouched.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	path, err := resolveAtomicTarget(path)
-	if err != nil {
-		return err
-	}
-	// Keep the mode of an existing file; configFilePerm applies only to new files.
 	if fi, err := os.Stat(path); err == nil {
 		perm = fi.Mode().Perm()
+		// Rename would replace a read-only file, so refuse one up front.
+		f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // path is the resolved registry config path
+		if err != nil {
+			return fmt.Errorf("registry config %s is not writable; the config was not changed: %w", path, err)
+		}
+		_ = f.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			// The directory is not writable but the file may be, as with a
-			// config symlinked into a read-only directory. Fall back to an
-			// in-place write, which is what os.WriteFile did before.
-			return writeFileInPlace(path, data, perm)
+			return fmt.Errorf("registry config directory %s is not writable; the config was not changed: %w", dir, err)
 		}
 		return err
 	}
@@ -359,90 +378,66 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.Chmod(tmpName, perm); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, path)
+	return replaceFile(tmpName, path)
 }
 
-// writeFileInPlace truncates and rewrites path without a temp file. It is used
-// only when the directory cannot hold a temp file; it is not atomic.
-func writeFileInPlace(path string, data []byte, perm os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm) //nolint:gosec // path is the registry config path, not untrusted input
-	if err != nil {
-		return err
+// resolveConfigTarget returns the file that loads and saves the registry config.
+// Symlinks in the leaf chain are followed by hand, so a dangling link resolves
+// to the file it names and a save creates that file, as os.WriteFile did. The
+// directory is resolved with EvalSymlinks when it exists.
+func resolveConfigTarget(path string) (string, error) {
+	const maxSymlinkHops = 40
+	for hop := 0; ; hop++ {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			break
+		}
+		if hop == maxSymlinkHops {
+			return "", fmt.Errorf("too many symbolic links resolving registry config %s", path)
+		}
+		link, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(filepath.Dir(path), link)
+		}
+		path = link
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+	dir := filepath.Dir(path)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	return f.Close()
+	return filepath.Join(dir, filepath.Base(path)), nil
 }
 
-// resolveAtomicTarget returns the file an atomic write should replace. Rename
-// would replace a read-only file and the directory entry of a symlink, so an
-// existing read-only config is rejected and a symlink is resolved first to keep
-// writing through it, as os.WriteFile did.
-func resolveAtomicTarget(path string) (string, error) {
-	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil { //nolint:gosec // path is the registry config path, not untrusted input
-		_ = f.Close()
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
-	}
-	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return filepath.EvalSymlinks(path)
-	}
-	return path, nil
-}
-
-// configLockTimeout bounds how long a mutation waits for another process to
-// release the registry config lock.
-const configLockTimeout = 10 * time.Second
-
-// configLockPoll is the interval between attempts to acquire the config lock.
-const configLockPoll = 10 * time.Millisecond
-
-// configLockStale is the age after which a lock file is assumed to be left
-// behind by a crashed process and is removed. It exceeds configLockTimeout, so
-// a live holder, which keeps the lock only for one load-mutate-save cycle, is
-// never considered stale.
-const configLockStale = 30 * time.Second
-
-// lockConfig takes an exclusive, cross-process lock on a sibling lock file and
-// reloads the config from disk so the caller mutates the latest state. The
-// returned function releases the lock. The caller must hold m.mu.
-func (m *Manager) lockConfig() (func(), error) {
+// lockConfig takes the cross-process config lock, resolves the config target
+// once, and reloads the config from that target under the lock, so the caller
+// mutates the latest state. The caller must hold m.mu and must release the
+// returned lock, then save to lock.target.
+func (m *Manager) lockConfig() (*configLock, error) {
 	if err := os.MkdirAll(filepath.Dir(m.configPath), configDirPerm); err != nil {
 		return nil, fmt.Errorf("creating config dir: %w", err)
 	}
-	lockPath := m.configPath + ".lock"
-	deadline := time.Now().Add(configLockTimeout)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, configFilePerm) //nolint:gosec // lockPath is derived from the config path, not untrusted input
-		if err == nil {
-			_ = f.Close()
-			break
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, fmt.Errorf("acquiring registry config lock: %w", err)
-		}
-		if fi, statErr := os.Stat(lockPath); statErr == nil && time.Since(fi.ModTime()) > configLockStale {
-			// Left behind by a crashed process; remove it and retry.
-			_ = os.Remove(lockPath)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out waiting for registry config lock %s", lockPath)
-		}
-		time.Sleep(configLockPoll)
-	}
-	unlock := func() { _ = os.Remove(lockPath) }
-	if err := m.load(); err != nil {
-		unlock()
+	target, err := resolveConfigTarget(m.configPath)
+	if err != nil {
 		return nil, err
 	}
-	return unlock, nil
+	lock, err := acquireConfigLock(target)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.loadFrom(lock.target); err != nil {
+		_ = lock.release()
+		return nil, err
+	}
+	return lock, nil
 }
 
 // registryOrderFileName is the file, stored at the root of the template cache,
@@ -505,11 +500,11 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 		return err
 	}
 
-	unlock, err := m.lockConfig()
+	lock, err := m.lockConfig()
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer func() { _ = lock.release() }()
 
 	// Reclaim attributed staging residue before appending. The removal of any
 	// matching name has already been saved, so the sweep deletes rather than
@@ -523,14 +518,24 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 		}
 	}
 
-	m.config.Registries = append(m.config.Registries, Registry{
+	// Build a new slice so the previous config, restored on a save failure, is
+	// not mutated through a shared backing array.
+	previous := m.config
+	registries := make([]Registry, 0, len(previous.Registries)+1)
+	registries = append(registries, previous.Registries...)
+	registries = append(registries, Registry{
 		Name:         name,
 		URL:          url,
 		Token:        token,
 		Version:      version,
 		Subdirectory: subdirectory,
 	})
-	return m.save()
+	m.config = Config{Registries: registries}
+	if err := m.saveTo(lock.target); err != nil {
+		m.config = previous
+		return err
+	}
+	return nil
 }
 
 // SetToken updates the token for an existing registry.
@@ -538,23 +543,38 @@ func (m *Manager) SetToken(name, token string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	unlock, err := m.lockConfig()
+	lock, err := m.lockConfig()
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer func() { _ = lock.release() }()
 
 	// A token rotation may be the first mutation after a crash, so reclaim
 	// attributed residue before looking the registry up.
 	m.sweepEvictedCaches(time.Now())
 
-	for i := range m.config.Registries {
-		if m.config.Registries[i].Name == name {
-			m.config.Registries[i].Token = token
-			return m.save()
+	idx := -1
+	for i, r := range m.config.Registries {
+		if r.Name == name {
+			idx = i
+			break
 		}
 	}
-	return fmt.Errorf("registry %q not found", name)
+	if idx == -1 {
+		return fmt.Errorf("registry %q not found", name)
+	}
+
+	// Copy the slice so the previous config, restored on a save failure, keeps
+	// its old token.
+	previous := m.config
+	registries := append([]Registry(nil), previous.Registries...)
+	registries[idx].Token = token
+	m.config = Config{Registries: registries}
+	if err := m.saveTo(lock.target); err != nil {
+		m.config = previous
+		return err
+	}
+	return nil
 }
 
 // Get returns a registry by name. Returns nil if not found.
@@ -591,11 +611,11 @@ func (m *Manager) Remove(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	unlock, err := m.lockConfig()
+	lock, err := m.lockConfig()
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer func() { _ = lock.release() }()
 
 	// Reclaim attributed residue first. On a retry after a post-save cleanup
 	// failure this deletes the old staged tree before the not-found check.
@@ -625,7 +645,7 @@ func (m *Manager) Remove(name string) error {
 	previous := m.config
 	m.config = Config{Registries: registries}
 
-	if err := m.save(); err != nil {
+	if err := m.saveTo(lock.target); err != nil {
 		m.config = previous
 		if restoreErr := m.restoreRegistryCache(staged); restoreErr != nil {
 			return fmt.Errorf("%w; restoring cached templates for registry %q also failed: %v",
