@@ -424,8 +424,15 @@ main() {
     # Resolve a relative prefix now, before the cd into the temporary download
     # directory below; otherwise it would be created under that directory and
     # deleted on exit.
+    # A drive-letter path (C:\... or C:/...) is absolute only on Windows; on
+    # Unix, "c:/foo" is an ordinary relative name and must be resolved too.
     case "$INSTALL_DIR" in
-        /*|[A-Za-z]:[\\/]*) ;;
+        /*) ;;
+        [A-Za-z]:[\\/]*)
+            if [[ "$os_arch" != *"windows"* ]]; then
+                INSTALL_DIR="$PWD/$INSTALL_DIR"
+            fi
+            ;;
         *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
     esac
     log_info "Location: $INSTALL_DIR"

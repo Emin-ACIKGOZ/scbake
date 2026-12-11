@@ -648,3 +648,29 @@ func TestInstallScriptPrefixWithSpacesAndQuotes(t *testing.T) {
 		t.Errorf("expected binary at %s, stat error: %v\noutput:\n%s", filepath.Join(work, prefix, "scbake"), statErr, out)
 	}
 }
+
+// TestInstallScriptDriveLetterLikePrefixIsRelativeOnUnix checks that on Unix a
+// prefix that looks like a Windows drive path ("c:foo", "c:/foo") is a relative
+// name and is resolved against the invocation directory, not treated as an
+// absolute path that lands under the temporary download directory.
+func TestInstallScriptDriveLetterLikePrefixIsRelativeOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("drive-letter paths are absolute on Windows")
+	}
+	for _, prefix := range []string{"c:foo", "c:/foo"} {
+		t.Run(prefix, func(t *testing.T) {
+			stubDir := setupStubBinaries(t)
+			work := t.TempDir()
+			t.Chdir(work)
+
+			out, err := runInstaller(t, stubDir, "success", prefix)
+			if err != nil {
+				t.Fatalf("expected a successful install, got %v\noutput:\n%s", err, out)
+			}
+			want := filepath.Join(work, prefix, "scbake")
+			if _, statErr := os.Stat(want); statErr != nil {
+				t.Errorf("expected binary at %s, stat error: %v\noutput:\n%s", want, statErr, out)
+			}
+		})
+	}
+}
