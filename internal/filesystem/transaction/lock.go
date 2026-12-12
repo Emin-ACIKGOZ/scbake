@@ -7,15 +7,25 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
+	"syscall"
+	"time"
 )
 
 const (
+	// maxRootLockAttempts bounds the total number of acquisition attempts (the
+	// initial attempt plus path-changed retries).
 	maxRootLockAttempts = 3
-	rootLockDirPerm     = os.FileMode(0o700)
+	// maxRootLockOpenAttempts bounds the total number of lock-file open
+	// attempts for a transient failure while the path is stable.
+	maxRootLockOpenAttempts = 5
+	rootLockOpenBackoffStep = 2 * time.Millisecond
+	rootLockDirPerm         = os.FileMode(0o700)
 )
 
 // ErrBusy reports that another scbake process holds the project's root lock.
@@ -92,24 +102,45 @@ func resolveRootLockPaths(root string, createRoot bool) (rootLockPaths, error) {
 	}, nil
 }
 
-// tryAcquireRootLock makes one acquisition attempt. retry reports that .scbake
-// was pruned or the lock path was replaced, so the caller should reopen it.
-func tryAcquireRootLock(paths rootLockPaths) (lock *RootLock, retry bool, err error) {
-	if err := ensureRootLockDir(paths); err != nil {
-		retry, classifiedErr := classifyRootLockDirError(paths, err)
-		return nil, retry, classifiedErr
-	}
+// tryAcquireRootLock makes one acquisition attempt using the production open
+// call and OS identity.
+func tryAcquireRootLock(paths rootLockPaths) (*RootLock, bool, error) {
+	return tryAcquireRootLockWith(paths, acquireLockFile, runtime.GOOS)
+}
 
-	f, err := acquireLockFile(paths.root, paths.lockPath)
-	if err != nil {
-		if errors.Is(err, ErrBusy) {
-			return nil, false, fmt.Errorf("%w: %s", ErrBusy, util.Sanitize(paths.root))
+// tryAcquireRootLockWith makes one acquisition attempt with the open call and
+// OS injected for retry tests. retry reports that .scbake was pruned or the
+// lock path was replaced, so the caller should reopen it. Transient
+// Darwin/APFS open failures are retried in a bounded inner loop that re-runs
+// ensureRootLockDir before each attempt.
+func tryAcquireRootLockWith(paths rootLockPaths, open func(root, path string) (*os.File, error), goos string) (lock *RootLock, retry bool, err error) {
+	var f *os.File
+	for openAttempt := 0; ; openAttempt++ {
+		if err := ensureRootLockDir(paths); err != nil {
+			shouldRetry, classifiedErr := classifyRootLockDirError(paths, err)
+			return nil, shouldRetry, classifiedErr
 		}
-		// The same prune race can remove the directory before the open.
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, true, nil
+
+		f, err = open(paths.root, paths.lockPath)
+		if err != nil {
+			if errors.Is(err, ErrBusy) {
+				return nil, false, fmt.Errorf("%w: %s", ErrBusy, util.Sanitize(paths.root))
+			}
+			// The same prune race can remove the directory before the open.
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, true, nil
+			}
+			// Darwin/APFS can transiently report EINVAL from open while a
+			// concurrent release unlinks the lock or prunes .scbake. Re-run
+			// ensureRootLockDir and retry a bounded number of times before
+			// returning the last open error.
+			if openAttempt+1 < maxRootLockOpenAttempts && isRetryableRootLockOpenError(goos, err) {
+				time.Sleep(rootLockOpenBackoff(openAttempt))
+				continue
+			}
+			return nil, false, util.SanitizeError(err)
 		}
-		return nil, false, util.SanitizeError(err)
+		break
 	}
 
 	if lockPathMatches(f, paths.lockPath) {
@@ -120,6 +151,25 @@ func tryAcquireRootLock(paths rootLockPaths) (lock *RootLock, retry bool, err er
 	// handle and retry from open.
 	_ = closeLockFile(f)
 	return nil, true, nil
+}
+
+// isRetryableRootLockOpenError reports whether an open error is the transient
+// EINVAL that Darwin/APFS can surface during the release unlink/prune race.
+// The classification is deliberately limited to the open operation on macOS:
+// ENOENT has its own retry path, and other errors or platforms are terminal.
+func isRetryableRootLockOpenError(goos string, err error) bool {
+	if goos != "darwin" || !errors.Is(err, syscall.EINVAL) {
+		return false
+	}
+	var pathErr *os.PathError
+	return errors.As(err, &pathErr) && pathErr.Op == "open"
+}
+
+// rootLockOpenBackoff returns a short jittered delay so concurrent processes
+// contending for the same lock do not retry in lockstep.
+func rootLockOpenBackoff(attempt int) time.Duration {
+	base := time.Duration(attempt+1) * rootLockOpenBackoffStep
+	return base + time.Duration(rand.Int64N(int64(base))) //nolint:gosec // non-security jitter for retry backoff
 }
 
 // classifyRootLockDirError maps a failed ensureRootLockDir call to a retry or a
