@@ -162,7 +162,7 @@ func TestRecoverContextCanceledBeforeRecovery(t *testing.T) {
 		t.Errorf("canceled recovery removed the transaction directory: %v", err)
 	}
 
-	recovered, err = RecoverContext(ctx, root, true)
+	recovered, err = RecoverContext(ctx, root, true, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("discard RecoverContext error = %v, want context.Canceled", err)
 	}
