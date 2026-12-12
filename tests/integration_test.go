@@ -19,9 +19,21 @@ import (
 // binaryPath holds the absolute path to the compiled scbake binary.
 var binaryPath string
 
+// repoRootDir holds the absolute path to the module root (the directory that
+// contains go.mod). It is captured in TestMain, before any test can change the
+// working directory.
+var repoRootDir string
+
 // TestMain manages the test lifecycle: Build -> Run Tests -> Cleanup.
 func TestMain(m *testing.M) {
 	fmt.Println("[Setup] Building scbake binary for integration testing...")
+
+	root, err := findModuleRoot()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to locate module root: %v\n", err)
+		os.Exit(fileutil.ExitError)
+	}
+	repoRootDir = root
 
 	// Create a temp directory for the build artifact to ensure isolation
 	tmpDir, err := os.MkdirTemp("", "scbake-integration-build")
