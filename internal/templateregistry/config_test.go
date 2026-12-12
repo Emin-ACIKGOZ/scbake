@@ -2,6 +2,7 @@ package templateregistry
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -687,5 +688,265 @@ func assertSavedFileMode(t *testing.T, path string) {
 	}
 	if ti.Mode().Perm() != 0o640 {
 		t.Fatalf("file mode changed: got %v, want 0640", ti.Mode().Perm())
+	}
+}
+
+// makeDirReadOnly removes write permission from dir for the rest of the test,
+// so a save into it fails at the temp-file step while existing files stay
+// readable and writable by their owner.
+func makeDirReadOnly(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permission bits")
+	}
+	if err := os.Chmod(dir, 0o555); err != nil { //nolint:gosec // deliberately remove write permission
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // restore test directory permissions
+}
+
+// TestAddRollsBackInMemoryConfigWhenSaveFails checks that a failed save leaves
+// both the in-memory config and the file as they were before the Add.
+func TestAddRollsBackInMemoryConfigWhenSaveFails(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add alpha: %v", err)
+	}
+
+	makeDirReadOnly(t, dir)
+	if err := m.Add("beta", "https://example.com/b", "", "", ""); err == nil {
+		t.Fatal("Add into read-only dir succeeded, want an error")
+	}
+	if got := m.List(); len(got) != 1 || got[0].Name != "alpha" {
+		t.Fatalf("in-memory config not restored after failed save: %+v", got)
+	}
+	check := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	if err := check.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := check.List(); len(got) != 1 || got[0].Name != "alpha" {
+		t.Fatalf("file changed by failed save: %+v", got)
+	}
+}
+
+// TestRemoveRestoresCacheWhenSaveFails checks that when the config save fails
+// after the cache was staged aside, the cached templates are moved back and the
+// registry stays configured.
+func TestRemoveRestoresCacheWhenSaveFails(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	cacheDir := filepath.Join(dir, "cache")
+	m := NewManagerWithPaths(configPath, cacheDir)
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add alpha: %v", err)
+	}
+	cached := filepath.Join(cacheDir, "alpha", "tmpl.txt")
+	if err := os.MkdirAll(filepath.Dir(cached), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cached, []byte("cached"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	makeDirReadOnly(t, dir)
+	err := m.Remove("alpha")
+	if err == nil {
+		t.Fatal("Remove with read-only config dir succeeded, want an error")
+	}
+	if strings.Contains(err.Error(), "restoring cached templates") {
+		t.Fatalf("cache restore failed too: %v", err)
+	}
+	if got := m.List(); len(got) != 1 || got[0].Name != "alpha" {
+		t.Fatalf("in-memory config not restored: %+v", got)
+	}
+	data, err := os.ReadFile(cached) //nolint:gosec // test-controlled path
+	if err != nil || string(data) != "cached" {
+		t.Fatalf("cached template not restored in place: %q, %v", data, err)
+	}
+}
+
+// TestAddAfterRemoveInAnotherManagerReloads checks that a manager whose config
+// was loaded before another manager removed a registry reloads under the lock,
+// so re-adding the same name succeeds instead of failing on a stale copy.
+func TestAddAfterRemoveInAnotherManagerReloads(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	cacheDir := filepath.Join(dir, "cache")
+
+	m1 := NewManagerWithPaths(configPath, cacheDir)
+	if err := m1.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add alpha: %v", err)
+	}
+	stale := NewManagerWithPaths(configPath, cacheDir)
+	if err := stale.load(); err != nil {
+		t.Fatalf("load stale: %v", err)
+	}
+	if err := m1.Remove("alpha"); err != nil {
+		t.Fatalf("Remove alpha: %v", err)
+	}
+	if err := stale.Add("alpha", "https://example.com/a2", "", "", ""); err != nil {
+		t.Fatalf("Add alpha after another manager removed it: %v", err)
+	}
+
+	check := NewManagerWithPaths(configPath, cacheDir)
+	if err := check.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	got := check.List()
+	if len(got) != 1 || got[0].Name != "alpha" || got[0].URL != "https://example.com/a2" {
+		t.Fatalf("expected only alpha with the re-added URL, got %+v", got)
+	}
+}
+
+// TestReaderNeverSeesPartialConfig checks that a reader polling the config file
+// while writers add registries always sees a complete JSON document.
+func TestReaderNeverSeesPartialConfig(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	cacheDir := filepath.Join(dir, "cache")
+
+	const writers, addsPerWriter = 4, 8
+	stop := make(chan struct{})
+	readDone := make(chan struct{})
+	readErr := make(chan error, 1)
+	go func() {
+		defer close(readDone)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			data, err := os.ReadFile(configPath) //nolint:gosec // test-controlled path
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				readErr <- err
+				return
+			}
+			var cfg Config
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				readErr <- fmt.Errorf("reader saw a partial config: %w: %q", err, data)
+				return
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			m := NewManagerWithPaths(configPath, cacheDir)
+			for j := 0; j < addsPerWriter; j++ {
+				if err := m.Add(fmt.Sprintf("r%d-%d", w, j), "https://example.com/x", "", "", ""); err != nil {
+					t.Errorf("Add r%d-%d: %v", w, j, err)
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(stop)
+	<-readDone
+	select {
+	case err := <-readErr:
+		t.Fatal(err)
+	default:
+	}
+
+	check := NewManagerWithPaths(configPath, cacheDir)
+	if err := check.load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := len(check.List()); got != writers*addsPerWriter {
+		t.Fatalf("expected %d registries, got %d", writers*addsPerWriter, got)
+	}
+}
+
+// TestSaveRefusesHardLinkedConfig checks that a config with another hard link
+// is refused before anything is written. A rename would give this name a new
+// inode and leave the other link holding the old config.
+func TestSaveRefusesHardLinkedConfig(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard-link count is not checked on Windows")
+	}
+	dir := t.TempDir()
+	realPath := filepath.Join(dir, "real.json")
+	configPath := filepath.Join(dir, "registries.json")
+	original := []byte(`{"registries":[]}`)
+	if err := os.WriteFile(realPath, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(realPath, configPath); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	err := m.Add("alpha", "https://example.com/a", "", "", "")
+	if err == nil || !strings.Contains(err.Error(), "hard links") {
+		t.Fatalf("Add into hard-linked config: got %v, want a hard-link refusal", err)
+	}
+	if got := len(m.config.Registries); got != 0 {
+		t.Fatalf("in-memory config not restored: %d registries", got)
+	}
+	for _, p := range []string{realPath, configPath} {
+		data, err := os.ReadFile(p) //nolint:gosec // test-controlled path
+		if err != nil || !bytes.Equal(data, original) {
+			t.Fatalf("%s changed: %q, %v", p, data, err)
+		}
+	}
+}
+
+// TestConfigLockFallsBackToReadOnlyLockFile checks that a user who can only
+// read the lock sidecar still takes the lock, so a shared config stays
+// serializable when the sidecar's mode does not grant write access.
+func TestConfigLockFallsBackToReadOnlyLockFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes are not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permission bits")
+	}
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	lockPath := configPath + ".lock"
+	if err := os.WriteFile(lockPath, nil, 0o444); err != nil { //nolint:gosec // deliberately read-only lock sidecar
+		t.Fatal(err)
+	}
+
+	m := NewManagerWithPaths(configPath, filepath.Join(dir, "cache"))
+	if err := m.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("Add with read-only lock sidecar: %v", err)
+	}
+}
+
+// TestRegistryErrorsEscapeControlCharacters checks that a lock-path error shows
+// the directory with its control characters escaped, never raw.
+func TestRegistryErrorsEscapeControlCharacters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("control characters in directory names are not portable to Windows")
+	}
+	dir := filepath.Join(t.TempDir(), "bad\x1b[31mdir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Skipf("cannot create directory with control characters: %v", err)
+	}
+	makeDirReadOnly(t, dir)
+
+	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
+	err := m.Add("alpha", "https://example.com/a", "", "", "")
+	if err == nil {
+		t.Fatal("Add into read-only dir succeeded, want an error")
+	}
+	if strings.ContainsRune(err.Error(), '\x1b') {
+		t.Fatalf("error contains a raw ESC byte: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), `\x1b`) {
+		t.Fatalf("error does not show the escaped path: %q", err.Error())
 	}
 }

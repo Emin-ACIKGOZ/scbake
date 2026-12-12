@@ -642,6 +642,16 @@ version, or token does not evict or invalidate existing cached content: it keeps
 resolving until `template pull` refreshes it or `registry remove` deletes it.
 Re-run `template registry add` and `template pull` to restore an override.
 
+Concurrent `registry add`, `registry remove`, and token updates are serialized by
+an exclusive lock on `registries.json.lock` beside the config; a symlinked config
+locks its resolved target. Each change reloads the config under the lock and then
+replaces the file atomically, so a reader sees either the old or the new config.
+The lock waits up to 10 seconds, then the command fails and the config is not
+changed. On Unix-like systems the config is refused when it has another hard link, because replacing
+it would leave that link with the old contents; use a symlink instead. The lock
+relies on OS file locks on a local filesystem, so network filesystems are not
+covered.
+
 `--dry-run` names the tier that supplies each template-rendered file: `[template-dir]`,
 `[registry: <name>]`, or `[built-in]`. For example:
 

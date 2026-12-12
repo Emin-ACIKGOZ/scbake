@@ -92,3 +92,9 @@ func replaceFile(src, dst string) error {
 		time.Sleep(replaceRetryPoll)
 	}
 }
+
+// hardLinkCount reports one link. Go's Windows file info does not expose the
+// link count, so the hard-link guard is not applied on Windows.
+func hardLinkCount(_ os.FileInfo) uint64 {
+	return 1
+}

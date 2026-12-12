@@ -38,3 +38,12 @@ func unlockFile(f *os.File) error {
 func replaceFile(src, dst string) error {
 	return os.Rename(src, dst)
 }
+
+// hardLinkCount returns the number of directory entries that name fi's inode.
+func hardLinkCount(fi os.FileInfo) uint64 {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 1
+	}
+	return uint64(st.Nlink)
+}

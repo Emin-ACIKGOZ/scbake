@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"scbake/internal/util"
 )
 
 // credentialQueryMarkers are case-insensitive substrings that, when present in
@@ -343,23 +345,31 @@ func (m *Manager) saveTo(target string) error {
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if fi, err := os.Stat(path); err == nil {
 		perm = fi.Mode().Perm()
+		// A rename would give this name a new inode and leave every other hard
+		// link to the old one holding the previous config, so refuse it.
+		if n := hardLinkCount(fi); n > 1 {
+			return fmt.Errorf("registry config %s has %d hard links; saving would leave the other links stale, so the config was not changed",
+				util.Sanitize(path), n)
+		}
 		// Rename would replace a read-only file, so refuse one up front.
 		f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // path is the resolved registry config path
 		if err != nil {
-			return fmt.Errorf("registry config %s is not writable; the config was not changed: %w", path, err)
+			return fmt.Errorf("registry config %s is not writable; the config was not changed: %w",
+				util.Sanitize(path), util.SanitizeError(err))
 		}
 		_ = f.Close()
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return util.SanitizeError(err)
 	}
 
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			return fmt.Errorf("registry config directory %s is not writable; the config was not changed: %w", dir, err)
+			return fmt.Errorf("registry config directory %s is not writable; the config was not changed: %w",
+				util.Sanitize(dir), util.SanitizeError(err))
 		}
-		return err
+		return util.SanitizeError(err)
 	}
 	tmpName := tmp.Name()
 	defer func() { _ = os.Remove(tmpName) }()
@@ -399,11 +409,11 @@ func resolveConfigTarget(path string) (string, error) {
 			break
 		}
 		if hop == maxSymlinkHops {
-			return "", fmt.Errorf("too many symbolic links resolving registry config %s", path)
+			return "", fmt.Errorf("too many symbolic links resolving registry config %s", util.Sanitize(path))
 		}
 		link, err := os.Readlink(path)
 		if err != nil {
-			return "", err
+			return "", util.SanitizeError(err)
 		}
 		if !filepath.IsAbs(link) {
 			link = filepath.Join(filepath.Dir(path), link)
@@ -423,7 +433,7 @@ func resolveConfigTarget(path string) (string, error) {
 // returned lock, then save to lock.target.
 func (m *Manager) lockConfig() (*configLock, error) {
 	if err := os.MkdirAll(filepath.Dir(m.configPath), configDirPerm); err != nil {
-		return nil, fmt.Errorf("creating config dir: %w", err)
+		return nil, fmt.Errorf("creating config dir %s: %w", util.Sanitize(filepath.Dir(m.configPath)), util.SanitizeError(err))
 	}
 	target, err := resolveConfigTarget(m.configPath)
 	if err != nil {
@@ -504,13 +514,12 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.release() }()
-
 	// Reclaim attributed staging residue before appending. The removal of any
 	// matching name has already been saved, so the sweep deletes rather than
 	// restores it; running before the duplicate check keeps a rejected add from
-	// mutating the cache.
-	m.sweepEvictedCaches(time.Now())
+	// mutating the cache. The deletions run after the lock is released.
+	doomed := m.sweepEvictedCaches(time.Now())
+	defer func() { _ = lock.release(); removeResidue(doomed) }()
 
 	for _, r := range m.config.Registries {
 		if r.Name == name {
@@ -547,11 +556,11 @@ func (m *Manager) SetToken(name, token string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.release() }()
-
 	// A token rotation may be the first mutation after a crash, so reclaim
-	// attributed residue before looking the registry up.
-	m.sweepEvictedCaches(time.Now())
+	// attributed residue before looking the registry up. The deletions run
+	// after the lock is released.
+	doomed := m.sweepEvictedCaches(time.Now())
+	defer func() { _ = lock.release(); removeResidue(doomed) }()
 
 	idx := -1
 	for i, r := range m.config.Registries {
@@ -615,11 +624,11 @@ func (m *Manager) Remove(name string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.release() }()
-
 	// Reclaim attributed residue first. On a retry after a post-save cleanup
-	// failure this deletes the old staged tree before the not-found check.
-	m.sweepEvictedCaches(time.Now())
+	// failure this deletes the old staged tree before the not-found check. The
+	// deletions run after the lock is released.
+	doomed := m.sweepEvictedCaches(time.Now())
+	defer func() { _ = lock.release(); removeResidue(doomed) }()
 
 	idx := -1
 	for i, r := range m.config.Registries {
@@ -654,6 +663,9 @@ func (m *Manager) Remove(name string) error {
 		return err
 	}
 
+	// The removal is durable, so release the config lock before deleting the
+	// staged tree; a large cache must not hold up other processes' changes.
+	_ = lock.release()
 	if err := m.discardRegistryCache(staged); err != nil {
 		return &EvictionWarning{Registry: name, Path: staged.staging, Err: err}
 	}
@@ -900,14 +912,18 @@ func isASCIIDigits(s string) bool {
 // a later sweep and never aborts the mutation. Legacy random roots, configured
 // registries whose names begin with the staging prefix, and roots younger than
 // the grace period are never touched.
-func (m *Manager) sweepEvictedCaches(now time.Time) {
+//
+// The sweep renames restorable roots back under the lock, which is cheap, and
+// returns the roots to delete instead of deleting them, so the caller can run
+// the slow RemoveAll after releasing the config lock.
+func (m *Manager) sweepEvictedCaches(now time.Time) []string {
 	if m.cacheDir == "" {
-		return
+		return nil
 	}
 	entries, err := os.ReadDir(m.cacheDir)
 	if err != nil {
 		// A missing or unreadable cache has nothing to reclaim.
-		return
+		return nil
 	}
 
 	// Skip any entry whose name is a configured registry: a live registry may
@@ -928,59 +944,73 @@ func (m *Manager) sweepEvictedCaches(now time.Time) {
 		}
 	}
 
+	var doomed []string
 	for _, entry := range entries {
-		m.sweepEvictionRoot(now, entry, configuredNames, byKey)
+		if root := m.sweepEvictionRoot(now, entry, configuredNames, byKey); root != "" {
+			doomed = append(doomed, root)
+		}
+	}
+	return doomed
+}
+
+// removeResidue deletes the roots that a sweep chose to discard. It runs after
+// the config lock is released. A failure leaves the root for a later sweep.
+func removeResidue(roots []string) {
+	for _, root := range roots {
+		_ = os.RemoveAll(root)
 	}
 }
 
 // sweepEvictionRoot applies the restore-or-discard decision to one cache entry.
-// DirEntry.Info reports the entry itself (never a symlink target), so the grace
-// check cannot be redirected outside the cache.
-func (m *Manager) sweepEvictionRoot(now time.Time, entry os.DirEntry, configuredNames map[string]struct{}, byKey map[string]Registry) {
+// It returns the root path the caller must delete, or "" when the entry was
+// restored, skipped, or left for a later sweep. DirEntry.Info reports the entry
+// itself (never a symlink target), so the grace check cannot be redirected
+// outside the cache.
+func (m *Manager) sweepEvictionRoot(now time.Time, entry os.DirEntry, configuredNames map[string]struct{}, byKey map[string]Registry) string {
 	base := entry.Name()
 	if !strings.HasPrefix(base, evictionStagePrefix) {
-		return
+		return ""
 	}
 	if _, configured := configuredNames[base]; configured {
-		return
+		return ""
 	}
 	key, ok := parseEvictionRoot(base)
 	if !ok {
-		return
+		return ""
 	}
 	info, err := entry.Info()
 	if err != nil || now.Sub(info.ModTime()) < evictionSweepGrace {
-		return
+		return ""
 	}
 	root := filepath.Join(m.cacheDir, base)
 	if err := ensureLexicallyWithin(m.cacheDir, root); err != nil {
-		return
+		return ""
 	}
 	reg, ok := byKey[key]
 	if !ok {
 		// The registry is gone, renamed, or re-added from a different source:
 		// the staged tree can never be served safely, so discard it.
-		_ = os.RemoveAll(root)
-		return
+		return root
 	}
-	m.restoreOrDiscardEvictionRoot(root, filepath.Join(m.cacheDir, reg.Name))
+	return m.restoreOrDiscardEvictionRoot(root, filepath.Join(m.cacheDir, reg.Name))
 }
 
 // restoreOrDiscardEvictionRoot restores root to live when the live path is
-// absent, and discards root when live exists (live wins; it is never
-// overwritten). It uses Lstat only and never follows a symlink.
-func (m *Manager) restoreOrDiscardEvictionRoot(root, live string) {
+// absent. When live exists, live wins and it is never overwritten, so root is
+// returned for the caller to discard. It uses Lstat only and never follows a
+// symlink. An undecidable case returns "" and keeps root for a later sweep.
+func (m *Manager) restoreOrDiscardEvictionRoot(root, live string) string {
 	if _, err := os.Lstat(live); err == nil {
-		_ = os.RemoveAll(root)
-		return
+		return root
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		// Cannot decide safely; keep the tree for a later sweep.
-		return
+		return ""
 	}
 	if err := ensureLexicallyWithin(m.cacheDir, live); err != nil {
-		return
+		return ""
 	}
 	_ = os.Rename(root, live)
+	return ""
 }
 
 // List returns a copy of all registries in the order they were added. That

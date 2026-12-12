@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"scbake/internal/util"
 )
 
 // configLockTimeout bounds how long a mutation waits for another process to
@@ -15,6 +17,12 @@ var configLockTimeout = 10 * time.Second
 
 // configLockPoll is the interval between attempts to acquire the config lock.
 const configLockPoll = 10 * time.Millisecond
+
+// configLockFilePerm is the mode for a newly created lock sidecar. It is the
+// umask-applied default (0666), not the config's 0600, so a user in the same
+// group as a group-writable config can open the lock too. The sidecar holds no
+// data, so its mode reveals nothing.
+const configLockFilePerm os.FileMode = 0o666
 
 // errLockBusy reports that another open file holds the registry config lock.
 var errLockBusy = errors.New("registry config lock is held by another process")
@@ -38,12 +46,13 @@ func acquireConfigLock(target string) (*configLock, error) {
 	lockPath := target + ".lock"
 	deadline := time.Now().Add(configLockTimeout)
 	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, configFilePerm) //nolint:gosec // lockPath is derived from the resolved registry config path
+		f, err := openConfigLockFile(lockPath)
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) {
-				return nil, fmt.Errorf("registry config directory %s is not writable; the config was not changed: %w", filepath.Dir(lockPath), err)
+				return nil, fmt.Errorf("registry config directory %s is not writable; the config was not changed: %w",
+					util.Sanitize(filepath.Dir(lockPath)), util.SanitizeError(err))
 			}
-			return nil, fmt.Errorf("opening registry config lock %s: %w", lockPath, err)
+			return nil, fmt.Errorf("opening registry config lock %s: %w", util.Sanitize(lockPath), util.SanitizeError(err))
 		}
 
 		err = lockFileNonBlocking(f)
@@ -52,13 +61,27 @@ func acquireConfigLock(target string) (*configLock, error) {
 		}
 		_ = f.Close()
 		if err != nil && !errors.Is(err, errLockBusy) {
-			return nil, fmt.Errorf("locking registry config %s: %w", lockPath, err)
+			return nil, fmt.Errorf("locking registry config %s: %w", util.Sanitize(lockPath), util.SanitizeError(err))
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out waiting for registry config lock %s", lockPath)
+			return nil, fmt.Errorf("timed out waiting for registry config lock %s", util.Sanitize(lockPath))
 		}
 		time.Sleep(configLockPoll)
 	}
+}
+
+// openConfigLockFile opens the lock sidecar for locking, creating it with
+// configLockFilePerm when it is missing. If the write open is refused for an
+// existing file, the file is opened read-only: flock and LockFileEx lock without
+// write access, so a user who can only read the sidecar can still serialize.
+func openConfigLockFile(lockPath string) (*os.File, error) {
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, configLockFilePerm) //nolint:gosec // lockPath is derived from the resolved registry config path
+	if err != nil && errors.Is(err, fs.ErrPermission) {
+		if ro, roErr := os.OpenFile(lockPath, os.O_RDONLY, 0); roErr == nil { //nolint:gosec // same derived lockPath
+			return ro, nil
+		}
+	}
+	return f, err
 }
 
 // release unlocks and closes the lock handle. The lock file stays in place.

@@ -124,7 +124,8 @@ func TestEdge138SymlinkedStagingRootUnlinkedNotFollowed(t *testing.T) {
 	}
 
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), cacheDir)
-	m.sweepEvictedCaches(time.Now().Add(2 * evictionSweepGrace))
+	// Mutations delete the residue the sweep returns after releasing the lock.
+	removeResidue(m.sweepEvictedCaches(time.Now().Add(2 * evictionSweepGrace)))
 
 	if _, err := os.Lstat(root); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("symlinked staging root was not unlinked: %v", err)

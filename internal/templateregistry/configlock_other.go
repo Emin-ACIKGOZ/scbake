@@ -25,3 +25,9 @@ func unlockFile(_ *os.File) error {
 func replaceFile(src, dst string) error {
 	return os.Rename(src, dst)
 }
+
+// hardLinkCount reports one link: this platform's file info does not expose a
+// link count, so the hard-link guard does not apply here.
+func hardLinkCount(_ os.FileInfo) uint64 {
+	return 1
+}
