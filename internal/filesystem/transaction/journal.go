@@ -605,8 +605,9 @@ func RecoverContext(ctx context.Context, rootPath string, discard bool) (int, er
 		return 0, fmt.Errorf("failed to resolve root path: %w", err)
 	}
 
-	// A clean project has no transaction state. Return before acquiring the
-	// lock so `recover` does not create .scbake just to inspect it.
+	// A clean project has no transaction state. Return before acquiring the lock
+	// so `recover` does not create .scbake just to inspect it. A stray manifest
+	// temp without a pending transaction is left alone for the same reason.
 	if _, ok := resolvedTmpDir(absRoot); !ok {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -622,11 +623,40 @@ func RecoverContext(ctx context.Context, rootPath string, discard bool) (int, er
 		_ = lock.Release()
 	}()
 
+	// A manifest temp is only orphaned when its save was interrupted, which
+	// leaves a pending transaction. Sweep under the root lock: every manifest
+	// save runs while holding it, so no live save can own a temp here.
+	removeOrphanManifestTemps(absRoot)
+
 	if discard {
 		return discardTransactions(ctx, absRoot)
 	}
 
 	return recoverPendingTransactions(ctx, absRoot, lock.Release)
+}
+
+// orphanManifestTempPattern matches the temp files manifest.Save creates in the
+// project root. A SIGKILL between create and rename skips Save's deferred
+// cleanup, so these can survive and must be swept by recovery.
+var orphanManifestTempPattern = fileutil.ManifestFileName + ".*.tmp"
+
+// removeOrphanManifestTemps deletes regular files in rootPath matching the
+// manifest temp pattern. Callers must hold the root lock so a concurrent save
+// cannot be using the file. Removal is best-effort: a stray temp that cannot be
+// removed must not block rolling back the transaction that owns recovery.
+func removeOrphanManifestTemps(rootPath string) {
+	entries, err := os.ReadDir(rootPath)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if ok, _ := filepath.Match(orphanManifestTempPattern, e.Name()); ok {
+			_ = os.Remove(filepath.Join(rootPath, e.Name()))
+		}
+	}
 }
 
 // CanonicalRoot returns rootPath as an absolute, symlink-resolved path so

@@ -123,6 +123,115 @@ func TestRecoverRestoresInterruptedTransaction(t *testing.T) {
 	}
 }
 
+// newInterruptedManifestSave reproduces the state a SIGKILL leaves behind during
+// manifest.Save inside a transaction: the manifest is tracked, a temp is created
+// in the project root, and the owning process never reaches rename or commit.
+// It returns the temp path and the transaction directory.
+func newInterruptedManifestSave(t *testing.T, root string) (string, string) {
+	t.Helper()
+
+	tx, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Track(filepath.Join(root, fileutil.ManifestFileName)); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := os.CreateTemp(root, fileutil.ManifestFileName+".*.tmp")
+	if err != nil {
+		t.Fatalf("creating manifest temp: %v", err)
+	}
+	if _, err := f.WriteString("partial manifest"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return f.Name(), tx.tempDir
+}
+
+// TestRecoverRemovesOrphanManifestTemp simulates a SIGKILL during manifest.Save
+// inside a transaction, which leaves scbake.toml.<rand>.tmp in the project root,
+// and verifies that recovery removes it.
+func TestRecoverRemovesOrphanManifestTemp(t *testing.T) {
+	root := t.TempDir()
+	orphan, txDir := newInterruptedManifestSave(t, root)
+	markJournalOwnerDead(t, txDir, 1<<30)
+
+	if _, err := Recover(root, false); err != nil {
+		t.Fatalf("Recover returned error: %v", err)
+	}
+
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Errorf("orphan manifest temp %s was not removed by recovery", orphan)
+	}
+}
+
+// TestRecoverKeepsLiveManifestTemp verifies that a manifest temp belonging to a
+// save that is still running is never removed. The live save holds the root
+// lock, so recovery must fail to acquire it and leave the temp untouched.
+func TestRecoverKeepsLiveManifestTemp(t *testing.T) {
+	root := t.TempDir()
+	live, _ := newInterruptedManifestSave(t, root)
+
+	lock, err := AcquireRootLock(root)
+	if err != nil {
+		t.Fatalf("acquiring root lock: %v", err)
+	}
+	defer func() {
+		_ = lock.Release()
+	}()
+
+	if _, err := Recover(root, false); err == nil {
+		t.Fatal("Recover succeeded while the root lock was held by a live save")
+	}
+
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("live manifest temp %s was removed while its save held the lock: %v", live, err)
+	}
+}
+
+// TestRecoverLeavesManifestTempWithoutTransaction verifies that recovery is
+// read-only when no transaction exists: a stray manifest temp is kept, and
+// recovery does not create .scbake in the project.
+func TestRecoverLeavesManifestTempWithoutTransaction(t *testing.T) {
+	root := t.TempDir()
+	stray := filepath.Join(root, "scbake.toml.672881248.tmp")
+	if err := os.WriteFile(stray, []byte("partial manifest"), fileutil.PrivateFilePerms); err != nil { //nolint:gosec // test-controlled path
+		t.Fatalf("creating stray temp: %v", err)
+	}
+
+	recovered, err := Recover(root, false)
+	if err != nil {
+		t.Fatalf("Recover returned error: %v", err)
+	}
+	if recovered != 0 {
+		t.Errorf("Recover handled %d transactions, want 0", recovered)
+	}
+
+	if _, err := os.Stat(stray); err != nil {
+		t.Errorf("stray temp %s was removed without a transaction: %v", stray, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, fileutil.InternalDir)); !os.IsNotExist(err) {
+		t.Errorf("recovery created %s in a project with no transaction", fileutil.InternalDir)
+	}
+}
+
+// TestRecoverCleanProjectCreatesNoState verifies that recovering a project with
+// no transaction and no temp returns without creating .scbake.
+func TestRecoverCleanProjectCreatesNoState(t *testing.T) {
+	root := t.TempDir()
+
+	if _, err := Recover(root, false); err != nil {
+		t.Fatalf("Recover returned error: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, fileutil.InternalDir)); !os.IsNotExist(err) {
+		t.Errorf("recovery created %s in a clean project", fileutil.InternalDir)
+	}
+}
+
 // TestRecoverContextCanceledBeforeRecovery verifies that a canceled context is
 // returned instead of reporting an empty recovery or touching the transaction.
 //

@@ -20,3 +20,6 @@ coverage.out
 
 # scbake internal state (transaction backups)
 .scbake/
+!.scbake-base/
+!.scbake-base/**
+!.gitignore

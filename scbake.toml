@@ -1,0 +1,22 @@
+scbake_version = "v0.3.0"
+
+[[projects]]
+  name = "api"
+  path = "services/api"
+  language = "go"
+  templates = ["go-cli", "license"]
+
+[[templates]]
+  name = "license"
+  path = "LICENSE"
+
+[[templates]]
+  name = "editorconfig"
+  path = ".pr-go/tmp/TestRunApplyAndUpdateMissingRootDoNotCreateDirectoryapply7470321/001/missing"
+
+[metadata]
+  license = "Apache-2.0"
+
+[managed_files]
+  ".pr-go/tmp/TestRunApplyAndUpdateMissingRootDoNotCreateDirectoryapply7470321/001/missing/.editorconfig" = "da9bbbca8bc39cfa5524eb3835688366c657976bac77272f06381e4692941756"
+  LICENSE = "5f4dcc3b5aa765d61d8327deb882cf99"
