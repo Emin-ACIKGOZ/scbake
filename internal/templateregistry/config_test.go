@@ -805,6 +805,30 @@ func TestAddAfterRemoveInAnotherManagerReloads(t *testing.T) {
 
 // TestReaderNeverSeesPartialConfig checks that a reader polling the config file
 // while writers add registries always sees a complete JSON document.
+// readConfigUntilStop re-reads the config until stop is closed and returns the
+// first read or parse failure. A missing file is retried, since the first save
+// creates it.
+func readConfigUntilStop(configPath string, stop <-chan struct{}) error {
+	for {
+		select {
+		case <-stop:
+			return nil
+		default:
+		}
+		data, err := os.ReadFile(configPath) //nolint:gosec // test-controlled path
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err
+		}
+		var cfg Config
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return fmt.Errorf("reader saw a partial config: %w: %q", err, data)
+		}
+	}
+}
+
 func TestReaderNeverSeesPartialConfig(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "registries.json")
@@ -812,31 +836,8 @@ func TestReaderNeverSeesPartialConfig(t *testing.T) {
 
 	const writers, addsPerWriter = 4, 8
 	stop := make(chan struct{})
-	readDone := make(chan struct{})
 	readErr := make(chan error, 1)
-	go func() {
-		defer close(readDone)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			data, err := os.ReadFile(configPath) //nolint:gosec // test-controlled path
-			if err != nil {
-				if os.IsNotExist(err) {
-					continue
-				}
-				readErr <- err
-				return
-			}
-			var cfg Config
-			if err := json.Unmarshal(data, &cfg); err != nil {
-				readErr <- fmt.Errorf("reader saw a partial config: %w: %q", err, data)
-				return
-			}
-		}
-	}()
+	go func() { readErr <- readConfigUntilStop(configPath, stop) }()
 
 	var wg sync.WaitGroup
 	for w := 0; w < writers; w++ {
@@ -853,11 +854,8 @@ func TestReaderNeverSeesPartialConfig(t *testing.T) {
 	}
 	wg.Wait()
 	close(stop)
-	<-readDone
-	select {
-	case err := <-readErr:
+	if err := <-readErr; err != nil {
 		t.Fatal(err)
-	default:
 	}
 
 	check := NewManagerWithPaths(configPath, cacheDir)

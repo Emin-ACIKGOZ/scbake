@@ -342,24 +342,37 @@ func (m *Manager) saveTo(target string) error {
 // complete file. path must already be resolved by resolveConfigTarget. An
 // existing file keeps its mode; perm applies only to new files. Every check
 // that can fail runs before the rename, so a refused save leaves path untouched.
+// checkExistingConfig refuses a save that a rename would damage and returns the
+// permission bits the saved file should keep. perm is returned when path does
+// not exist yet.
+func checkExistingConfig(path string, perm os.FileMode) (os.FileMode, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return perm, nil
+	}
+	if err != nil {
+		return 0, util.SanitizeError(err)
+	}
+	// A rename would give this name a new inode and leave every other hard
+	// link to the old one holding the previous config, so refuse it.
+	if n := hardLinkCount(fi); n > 1 {
+		return 0, fmt.Errorf("registry config %s has %d hard links; saving would leave the other links stale, so the config was not changed",
+			util.Sanitize(path), n)
+	}
+	// Rename would replace a read-only file, so refuse one up front.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // path is the resolved registry config path
+	if err != nil {
+		return 0, fmt.Errorf("registry config %s is not writable; the config was not changed: %w",
+			util.Sanitize(path), util.SanitizeError(err))
+	}
+	_ = f.Close()
+	return fi.Mode().Perm(), nil
+}
+
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	if fi, err := os.Stat(path); err == nil {
-		perm = fi.Mode().Perm()
-		// A rename would give this name a new inode and leave every other hard
-		// link to the old one holding the previous config, so refuse it.
-		if n := hardLinkCount(fi); n > 1 {
-			return fmt.Errorf("registry config %s has %d hard links; saving would leave the other links stale, so the config was not changed",
-				util.Sanitize(path), n)
-		}
-		// Rename would replace a read-only file, so refuse one up front.
-		f, err := os.OpenFile(path, os.O_WRONLY, 0) //nolint:gosec // path is the resolved registry config path
-		if err != nil {
-			return fmt.Errorf("registry config %s is not writable; the config was not changed: %w",
-				util.Sanitize(path), util.SanitizeError(err))
-		}
-		_ = f.Close()
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return util.SanitizeError(err)
+	perm, err := checkExistingConfig(path, perm)
+	if err != nil {
+		return err
 	}
 
 	dir := filepath.Dir(path)
