@@ -166,8 +166,8 @@ func TestNewExistingTargetWithForceStillFailsBeforeWrite(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "dry run", args: []string{"new", "spring-dry", "--lang", "spring", "--dry-run", "--force"}},
-		{name: "real run", args: []string{"new", "spring-dry", "--lang", "spring", "--force"}},
+		{name: "dry run", args: []string{"new", "existing-project", "--lang", "go", "--dry-run", "--force"}},
+		{name: "real run", args: []string{"new", "existing-project", "--lang", "go", "--force"}},
 	}
 
 	for _, tc := range cases {
@@ -177,7 +177,7 @@ func TestNewExistingTargetWithForceStillFailsBeforeWrite(t *testing.T) {
 			root := t.TempDir()
 			t.Chdir(root)
 
-			existing := filepath.Join(root, "spring-dry")
+			existing := filepath.Join(root, "existing-project")
 			if err := os.Mkdir(existing, fileutil.DirPerms); err != nil {
 				t.Fatalf("creating existing project directory: %v", err)
 			}
