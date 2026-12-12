@@ -653,6 +653,21 @@ func CanonicalRoot(rootPath string) (string, error) {
 	return resolved, nil
 }
 
+func validatePendingTransactions(ctx context.Context, pending []PendingTransaction, rootPath string, forceRootRemoval bool) error {
+	// Check liveness before mutating anything so a live run cannot be touched.
+	for _, p := range pending {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.Alive {
+			return fmt.Errorf("transaction in %q is still running (pid %d)", p.Dir, p.PID)
+		}
+		if p.RemovesRoot && !forceRootRemoval {
+			return fmt.Errorf("recovering the interrupted 'new' in %q deletes project directory %q and every file in it; rerun the same scbake recover command with --force", p.Dir, rootPath)
+		}
+	}
+	return nil
+}
 // recoverPendingTransactions refuses live transactions, then recovers each dead
 // one while checking the context between directories. release is called before
 // the staged bootstrap root is deleted so Windows can remove the lock file.
@@ -662,17 +677,8 @@ func recoverPendingTransactions(ctx context.Context, rootPath string, forceRootR
 		return 0, err
 	}
 
-	// Check liveness before mutating anything so a live run cannot be touched.
-	for _, p := range pending {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		if p.Alive {
-			return 0, fmt.Errorf("transaction in %q is still running (pid %d)", p.Dir, p.PID)
-		}
-		if p.RemovesRoot && !forceRootRemoval {
-			return 0, fmt.Errorf("recovering the interrupted 'new' in %q deletes project directory %q and every file in it; rerun the same scbake recover command with --force", p.Dir, rootPath)
-		}
+	if err := validatePendingTransactions(ctx, pending, rootPath, forceRootRemoval); err != nil {
+		return 0, err
 	}
 
 	recovered := 0
