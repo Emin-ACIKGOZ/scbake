@@ -342,6 +342,33 @@ verify_release_signature() {
     log_success "Signature verified"
 }
 
+# Succeeds when "$1" is a symlink or a directory. Pass 1 as "$2" to inspect it
+# with sudo: a prefix under a protected parent cannot be inspected unprivileged,
+# so an unprivileged test would report "absent" for a path that exists.
+path_is_link_or_dir() {
+    local path="$1"
+    local priv="$2"
+
+    if [ "$priv" -eq 1 ]; then
+        sudo test -L "$path" || sudo test -d "$path"
+    else
+        [ -L "$path" ] || [ -d "$path" ]
+    fi
+}
+
+# Succeeds when "$1" is a regular file and not a symlink. Pass 1 as "$2" to
+# inspect it with sudo, for the same reason as path_is_link_or_dir.
+path_is_regular_file() {
+    local path="$1"
+    local priv="$2"
+
+    if [ "$priv" -eq 1 ]; then
+        sudo test -f "$path" && ! sudo test -L "$path"
+    else
+        [ -f "$path" ] && [ ! -L "$path" ]
+    fi
+}
+
 # Determine install directory
 determine_install_dir() {
     local dir="$1"
@@ -430,10 +457,10 @@ main() {
         /*) ;;
         [A-Za-z]:[\\/]*)
             if [[ "$os_arch" != *"windows"* ]]; then
-                INSTALL_DIR="$PWD/$INSTALL_DIR"
+                INSTALL_DIR="${PWD%/}/$INSTALL_DIR"
             fi
             ;;
-        *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;;
+        *) INSTALL_DIR="${PWD%/}/$INSTALL_DIR" ;;
     esac
     log_info "Location: $INSTALL_DIR"
 
@@ -452,7 +479,9 @@ main() {
 
     # Refuse an existing directory or symlink at the final path: mv would move
     # the binary into the directory, or write through the symlink to its target.
-    if [ -L "$INSTALL_DIR/$binary_name" ] || [ -d "$INSTALL_DIR/$binary_name" ]; then
+    # This early check is unprivileged; it cannot see inside a protected parent,
+    # so the same check is repeated before the mv below.
+    if path_is_link_or_dir "$INSTALL_DIR/$binary_name" 0; then
         die "Refusing to install: '$INSTALL_DIR/$binary_name' exists and is a directory or symlink"
     fi
 
@@ -574,6 +603,12 @@ main() {
         use_sudo=1
     fi
 
+    # Re-check the final path with the same privilege as the move, so a
+    # directory or symlink under a protected parent is refused, not written to.
+    if path_is_link_or_dir "$INSTALL_DIR/$binary_name" "$use_sudo"; then
+        die "Refusing to install: '$INSTALL_DIR/$binary_name' exists and is a directory or symlink"
+    fi
+
     if [ "$use_sudo" -eq 1 ]; then
         sudo mv "$binary_name" "$INSTALL_DIR/$binary_name" || die "Failed to install"
     else
@@ -581,7 +616,9 @@ main() {
     fi
 
     # Verify the binary landed at the requested path before reporting success.
-    if [ ! -f "$INSTALL_DIR/$binary_name" ] || [ -L "$INSTALL_DIR/$binary_name" ]; then
+    # Use the same privilege as the move: an unprivileged test cannot traverse a
+    # protected parent and would report a successful install as a failure.
+    if ! path_is_regular_file "$INSTALL_DIR/$binary_name" "$use_sudo"; then
         die "Install verification failed: '$INSTALL_DIR/$binary_name' is not a regular file"
     fi
 
