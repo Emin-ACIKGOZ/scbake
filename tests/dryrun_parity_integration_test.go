@@ -595,6 +595,14 @@ func TestDryRunNewFailureClassParity(t *testing.T) {
 	t.Run("existing target", func(t *testing.T) {
 		for _, lang := range []string{"go", "spring", "svelte"} {
 			t.Run(lang, func(t *testing.T) {
+				if lang == "svelte" {
+					skipUnlessShellFixture(t)
+					// The Svelte prerequisite check needs npm on PATH; use the
+					// offline fake so this does not depend on real npm.
+					binDir := installFakeNpm(t, t.TempDir())
+					t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+				}
+
 				prepare := func(dir string) {
 					if err := os.Mkdir(filepath.Join(dir, "p"), 0o750); err != nil {
 						t.Fatalf("creating existing target: %v", err)

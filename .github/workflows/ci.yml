@@ -103,8 +103,10 @@ jobs:
         shell: bash
         run: |
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
-            # The end-to-end suite in ./tests shells out to npm and the network.
-            # Run it on Linux/macOS only; Windows runs every package except tests.
+            # The end-to-end suite in ./tests contains POSIX-only shell
+            # fixtures (for example the spring curl/unzip stubs), which Windows
+            # CI cannot execute. Run it on Linux/macOS only; Windows runs every
+            # package except tests.
             packages=$(go list ./... | grep -v '/tests')
             go test -v ${packages}
           else

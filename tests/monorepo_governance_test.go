@@ -25,19 +25,27 @@ func TestMonorepoGovernance(t *testing.T) {
 		stepInitMonorepoRoot(t, repoName, repoPath)
 	})
 
-	t.Run("2. Add Subprojects from Root", func(t *testing.T) {
-		stepAddSubprojects(t, repoPath)
+	// Go and template-governance steps do not need npm, so only the Svelte
+	// subtest is guarded by the POSIX fake-npm fixture. The unguarded steps are
+	// runnable in local Windows runs even though Windows CI still excludes
+	// ./tests.
+	t.Run("2. Add Go Subproject from Root", func(t *testing.T) {
+		stepAddGoSubproject(t, repoPath)
 	})
 
-	t.Run("3. Verify Centralized Manifest", func(t *testing.T) {
+	t.Run("3. Add Svelte Subproject from Root", func(t *testing.T) {
+		stepAddSvelteSubproject(t, repoPath)
+	})
+
+	t.Run("4. Verify Centralized Manifest", func(t *testing.T) {
 		stepVerifyCentralizedManifest(t, repoPath)
 	})
 
-	t.Run("4. Apply Subproject Template from Root", func(t *testing.T) {
+	t.Run("5. Apply Subproject Template from Root", func(t *testing.T) {
 		stepApplySubprojectTemplate(t, repoPath)
 	})
 
-	t.Run("5. Transaction Safety Across Monorepo", func(t *testing.T) {
+	t.Run("6. Transaction Safety Across Monorepo", func(t *testing.T) {
 		stepVerifyTransactionSafety(t, repoPath)
 	})
 }
@@ -53,7 +61,7 @@ func stepInitMonorepoRoot(t *testing.T, repoName, repoPath string) {
 	}
 }
 
-func stepAddSubprojects(t *testing.T, repoPath string) {
+func stepAddGoSubproject(t *testing.T, repoPath string) {
 	_ = os.Chdir(repoPath)
 
 	output, err := runCLI("apply", "--lang", "go", "services/api")
@@ -61,16 +69,32 @@ func stepAddSubprojects(t *testing.T, repoPath string) {
 		t.Fatalf("Failed to add go service: %v\nOutput: %s", err, output)
 	}
 
-	output, err = runCLI("apply", "--lang", "svelte", "apps/web")
+	if _, err := os.Stat(filepath.Join("services", "api", "go.mod")); err != nil {
+		t.Errorf("Go service not created correctly: %v", err)
+	}
+}
+
+func stepAddSvelteSubproject(t *testing.T, repoPath string) {
+	skipUnlessShellFixture(t)
+	binDir := installFakeNpm(t, t.TempDir())
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_ = os.Chdir(repoPath)
+
+	output, err := runCLI("apply", "--lang", "svelte", "apps/web")
 	if err != nil {
 		t.Fatalf("Failed to add svelte app: %v\nOutput: %s", err, output)
 	}
 
-	if _, err := os.Stat(filepath.Join("services", "api", "go.mod")); err != nil {
-		t.Errorf("Go service not created correctly: %v", err)
-	}
 	if _, err := os.Stat(filepath.Join("apps", "web", "package.json")); err != nil {
 		t.Errorf("Svelte app not created correctly: %v", err)
+	}
+
+	output, err = runCLI("list", "projects")
+	if err != nil {
+		t.Fatalf("Failed to list projects: %v\nOutput: %s", err, output)
+	}
+	if !strings.Contains(output, "web") {
+		t.Errorf("Manifest failed to track the Svelte project. Output: %s", output)
 	}
 }
 
@@ -82,8 +106,8 @@ func stepVerifyCentralizedManifest(t *testing.T, repoPath string) {
 		t.Fatalf("Failed to list projects: %v\nOutput: %s", err, output)
 	}
 
-	if !strings.Contains(output, "api") || !strings.Contains(output, "web") {
-		t.Errorf("Manifest failed to track all projects. Output: %s", output)
+	if !strings.Contains(output, "api") {
+		t.Errorf("Manifest failed to track the Go project. Output: %s", output)
 	}
 }
 
