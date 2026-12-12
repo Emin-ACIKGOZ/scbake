@@ -56,6 +56,11 @@ const recoverCrashRootEnv = "SCBAKE_RECOVER_TEST_CRASH_ROOT"
 // refuses to delete the project root.
 func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // one linear crash, dry-run, refuse, and force scenario
 	resetFlags()
+	t.Cleanup(func() {
+		resetFlags()
+		rootCmd.SetContext(context.Background())
+		recoverCmd.SetContext(context.Background())
+	})
 	// Earlier tests cancel the command context; cobra keeps it on the subcommand.
 	rootCmd.SetContext(context.Background())
 	recoverCmd.SetContext(context.Background())
@@ -117,6 +122,13 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 	if err := os.WriteFile(filepath.Join(root, "POST_CRASH.txt"), []byte("note\n"), fileutil.FilePerms); err != nil {
 		t.Fatal(err)
 	}
+	nestedInternalFile := filepath.Join(root, "nested", fileutil.InternalDir, "user-data.txt")
+	if err := os.MkdirAll(filepath.Dir(nestedInternalFile), fileutil.DirPerms); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nestedInternalFile, []byte("user data"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
 
 	var dryErr error
 	dryOut := captureStdout(t, func() {
@@ -125,8 +137,10 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 	if dryErr != nil {
 		t.Fatalf("recover --dry-run error = %v", dryErr)
 	}
-	if !strings.Contains(dryOut, "POST_CRASH.txt") {
-		t.Errorf("recover --dry-run does not list the post-crash file: %q", dryOut)
+	for _, want := range []string{"POST_CRASH.txt", filepath.ToSlash(filepath.Join("nested", fileutil.InternalDir, "user-data.txt"))} {
+		if !strings.Contains(dryOut, want) {
+			t.Errorf("recover --dry-run does not list %q: %q", want, dryOut)
+		}
 	}
 
 	resetFlags()
@@ -154,7 +168,7 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 	if dryErr != nil {
 		t.Fatalf("recover --dry-run through symlink error = %v", dryErr)
 	}
-	for _, want := range []string{"POST_CRASH.txt", "main.go", realRoot} {
+	for _, want := range []string{"POST_CRASH.txt", "main.go", filepath.ToSlash(filepath.Join("nested", fileutil.InternalDir, "user-data.txt")), fmt.Sprintf("%q", realRoot)} {
 		if !strings.Contains(linkOut, want) {
 			t.Errorf("recover --dry-run through symlink missing %q: %q", want, linkOut)
 		}

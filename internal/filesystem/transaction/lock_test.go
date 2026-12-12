@@ -513,7 +513,7 @@ func TestRecoverCleanDoesNotCreateState(t *testing.T) {
 	for _, discard := range []bool{false, true} {
 		t.Run(fmt.Sprintf("discard=%t", discard), func(t *testing.T) {
 			root := t.TempDir()
-			recovered, err := RecoverContext(context.Background(), root, discard)
+			recovered, err := RecoverContext(context.Background(), root, discard, false)
 			if err != nil {
 				t.Fatalf("clean recover failed: %v", err)
 			}
@@ -607,7 +607,7 @@ func TestRecoverInterruptedNewRemovesRootWhileLocked(t *testing.T) {
 	markJournalOwnerDead(t, tx.tempDir, 1<<30)
 
 	lock := acquireForTest(t, root)
-	if _, err := RecoverContext(context.Background(), root, false); !errors.Is(err, ErrBusy) {
+	if _, err := RecoverContext(context.Background(), root, false, false); !errors.Is(err, ErrBusy) {
 		t.Fatalf("RecoverContext while locked error = %v, want ErrBusy", err)
 	}
 	if _, err := os.Stat(root); err != nil {
@@ -617,7 +617,7 @@ func TestRecoverInterruptedNewRemovesRootWhileLocked(t *testing.T) {
 		t.Fatalf("Release() failed: %v", err)
 	}
 
-	recovered, err := RecoverContext(context.Background(), root, false)
+	recovered, err := RecoverContext(context.Background(), root, false, true)
 	if err != nil {
 		t.Fatalf("RecoverContext failed: %v", err)
 	}

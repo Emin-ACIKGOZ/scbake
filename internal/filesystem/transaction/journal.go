@@ -593,14 +593,14 @@ func CheckPending(rootPath string) error {
 // true it removes the transaction directories without restoring their backups.
 // Recovery refuses to touch a transaction whose owner process is still alive.
 func Recover(rootPath string, discard bool) (int, error) {
-	return RecoverContext(context.Background(), rootPath, discard)
+	return RecoverContext(context.Background(), rootPath, discard, false)
 }
 
 // RecoverContext is Recover with cancellation support. It checks the context
 // before, after, and between transaction directories, and the rollback itself
 // checks between journal entries. On cancellation it returns recovered and the
 // context error so the caller can map an interruption to the right exit status.
-func RecoverContext(ctx context.Context, rootPath string, discard bool) (int, error) {
+func RecoverContext(ctx context.Context, rootPath string, discard, forceRootRemoval bool) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -630,7 +630,7 @@ func RecoverContext(ctx context.Context, rootPath string, discard bool) (int, er
 		return discardTransactions(ctx, absRoot)
 	}
 
-	return recoverPendingTransactions(ctx, absRoot, lock.Release)
+	return recoverPendingTransactions(ctx, absRoot, forceRootRemoval, lock.Release)
 }
 
 // CanonicalRoot returns rootPath as an absolute, symlink-resolved path so
@@ -656,7 +656,7 @@ func CanonicalRoot(rootPath string) (string, error) {
 // recoverPendingTransactions refuses live transactions, then recovers each dead
 // one while checking the context between directories. release is called before
 // the staged bootstrap root is deleted so Windows can remove the lock file.
-func recoverPendingTransactions(ctx context.Context, rootPath string, release func() error) (int, error) {
+func recoverPendingTransactions(ctx context.Context, rootPath string, forceRootRemoval bool, release func() error) (int, error) {
 	pending, err := ListPendingContext(ctx, rootPath)
 	if err != nil {
 		return 0, err
@@ -668,7 +668,10 @@ func recoverPendingTransactions(ctx context.Context, rootPath string, release fu
 			return 0, err
 		}
 		if p.Alive {
-			return 0, fmt.Errorf("transaction in %s is still running (pid %d)", p.Dir, p.PID)
+			return 0, fmt.Errorf("transaction in %q is still running (pid %d)", p.Dir, p.PID)
+		}
+		if p.RemovesRoot && !forceRootRemoval {
+			return 0, fmt.Errorf("recovering the interrupted 'new' in %q deletes project directory %q and every file in it; rerun the same scbake recover command with --force", p.Dir, rootPath)
 		}
 	}
 
