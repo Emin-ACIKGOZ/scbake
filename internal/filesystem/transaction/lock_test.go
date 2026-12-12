@@ -546,10 +546,10 @@ func TestRecoverBusyDoesNotMutate(t *testing.T) {
 
 	lock := acquireForTest(t, root)
 
-	if _, err := RecoverContext(context.Background(), root, false); !errors.Is(err, ErrBusy) {
+	if _, err := RecoverContext(context.Background(), root, false, false); !errors.Is(err, ErrBusy) {
 		t.Fatalf("RecoverContext while locked error = %v, want ErrBusy", err)
 	}
-	if _, err := RecoverContext(context.Background(), root, true); !errors.Is(err, ErrBusy) {
+	if _, err := RecoverContext(context.Background(), root, true, false); !errors.Is(err, ErrBusy) {
 		t.Fatalf("RecoverContext(discard) while locked error = %v, want ErrBusy", err)
 	}
 	if _, err := os.Stat(created); err != nil {
@@ -563,7 +563,7 @@ func TestRecoverBusyDoesNotMutate(t *testing.T) {
 		t.Fatalf("Release() failed: %v", err)
 	}
 
-	recovered, err := RecoverContext(context.Background(), root, false)
+	recovered, err := RecoverContext(context.Background(), root, false, false)
 	if err != nil {
 		t.Fatalf("RecoverContext after release failed: %v", err)
 	}
