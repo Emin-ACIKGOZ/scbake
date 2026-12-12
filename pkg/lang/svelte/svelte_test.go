@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"scbake/internal/types"
 	"scbake/pkg/tasks"
+	"slices"
 	"testing"
 )
 
@@ -21,6 +22,7 @@ func TestGetTasks_NewSvelteProject(t *testing.T) {
 	assertNewProjectPlanLength(t, plan)
 	assertCreateDirTask(t, plan[0], targetPath)
 	assertViteInitTask(t, plan[1])
+	assertInstallTask(t, plan[2])
 	assertScriptSetupTask(t, plan[3])
 }
 
@@ -60,16 +62,39 @@ func assertViteInitTask(t *testing.T, task types.Task) {
 		t.Fatalf("Vite scaffold sentinel = %q, want package.json", viteTask.Sentinel)
 	}
 
-	if !contains(viteTask.Args, "svelte") {
-		t.Fatal("Vite command missing 'svelte' template flag")
+	wantArgs := []string{"create", "vite@latest", ".", "--", "--template", "svelte"}
+	if !slices.Equal(viteTask.Args, wantArgs) {
+		t.Fatalf("Vite args = %v, want %v", viteTask.Args, wantArgs)
+	}
+}
+
+func assertInstallTask(t *testing.T, task types.Task) {
+	t.Helper()
+	installTask, ok := task.(*tasks.ExecCommandTask)
+	if !ok || installTask.Cmd != "npm" || !installTask.RunInTarget {
+		t.Fatalf("Third task should be 'npm install' in the target, got %v", task)
+	}
+	if want := []string{"install"}; !slices.Equal(installTask.Args, want) {
+		t.Fatalf("npm install args = %v, want %v", installTask.Args, want)
 	}
 }
 
 func assertScriptSetupTask(t *testing.T, task types.Task) {
 	t.Helper()
 	pkgTask, ok := task.(*tasks.ExecCommandTask)
-	if !ok || len(pkgTask.Args) == 0 || pkgTask.Args[0] != "pkg" {
-		t.Fatalf("Final task should be 'npm pkg set', got %v", pkgTask)
+	if !ok || pkgTask.Cmd != "npm" || !pkgTask.RunInTarget {
+		t.Fatalf("Final task should be 'npm pkg set' in the target, got %v", pkgTask)
+	}
+	wantArgs := []string{
+		"pkg",
+		"set",
+		"scripts.dev=vite",
+		"scripts.build=vite build",
+		"scripts.preview=vite preview",
+		"scripts.check=svelte-check --tsconfig ./tsconfig.json",
+	}
+	if !slices.Equal(pkgTask.Args, wantArgs) {
+		t.Fatalf("npm pkg set args = %v, want %v", pkgTask.Args, wantArgs)
 	}
 }
 
@@ -119,13 +144,4 @@ func assertPriorityBand(t *testing.T, index int, prio int) {
 	if prio < int(types.PrioLangSetup) || prio > int(types.MaxLangSetup) {
 		t.Errorf("Task %d priority %d out of LangSetup band", index, prio)
 	}
-}
-
-func contains(slice []string, val string) bool {
-	for _, s := range slice {
-		if s == val {
-			return true
-		}
-	}
-	return false
 }
