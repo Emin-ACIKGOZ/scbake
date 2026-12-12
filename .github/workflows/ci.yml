@@ -82,7 +82,9 @@ jobs:
         # by default, so the macOS 26 dyld issue from #12 does not affect the
         # Go 1.26/1.27 matrix.
         os: [ubuntu-latest, macos-26, windows-latest]
-        go-version: ["1.26.x", "1.27.x"]
+        # Pin the minimum 1.26 patch so setup-go cannot resolve an older
+        # 1.26.x while its manifest catches up with a security release.
+        go-version: ["1.26.12", "1.27.x"]
 
     steps:
       - name: Checkout
