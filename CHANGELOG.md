@@ -4,6 +4,29 @@ All notable changes to scbake are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.16.27] - 2026-12-12
+
+### Bug Fixes
+
+- **lock:** Retry transient Darwin lock-open EINVAL (#306)
+
+### Build
+
+- **go:** Bump toolchain to 1.27.5 (#303)
+
+### Continuous Integration
+
+- **deps:** Bump actions/setup-go from 7.0.0 to 7.1.0 (#292)
+- **deps:** Bump sigstore/cosign-installer from 4.1.3 to 4.1.4 (#293)
+- **deps:** Bump anchore/sbom-action/download-syft from 0.24.3 to 0.24.4 (#294)
+- **deps:** Bump amannn/action-semantic-pull-request from 6.1.2 to 6.1.4 (#295)
+- **commitlint:** Ignore generated dependency bump subjects (#302)
+
+### Testing
+
+- **cmd:** Decouple new target test from spring prerequisites (#304)
+- **manifest:** Use OS-aware deep-tree timing bound (#305)
+
 ## [0.16.26] - 2026-11-20
 
 ### Bug Fixes
