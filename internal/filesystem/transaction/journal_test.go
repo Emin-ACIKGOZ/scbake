@@ -262,7 +262,7 @@ func TestRecoverNewCompletesRootRemovalAfterCancellation(t *testing.T) {
 	markJournalOwnerDead(t, tx.tempDir, 1<<30)
 
 	ctx := &cancelWhenGoneContext{Context: context.Background(), path: tx.tempDir}
-	_, err = RecoverContext(ctx, root, false, false)
+	_, err = RecoverContext(ctx, root, false, true)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("RecoverContext error = %v, want nil or context.Canceled", err)
 	}
