@@ -75,6 +75,13 @@ Useful commands:
   ```
 - New behavior should include edge-case and failure-path coverage.
 - A regression test is expected for every bug fix.
+- Incidental Svelte integration tests use an offline fake npm. The real
+  create-vite/npm smoke test is opt-in because it uses the network and the live
+  registry:
+  ```sh
+  SCBAKE_REAL_NPM_TESTS=1 go test ./tests -run TestSvelteNewWithRealNpmOptIn -count=1
+  ```
+  It is skipped by default.
 
 ## Commits
 

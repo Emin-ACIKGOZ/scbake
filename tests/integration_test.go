@@ -120,41 +120,56 @@ func TestListCommand(t *testing.T) {
 
 func TestMonorepoScenarios(t *testing.T) {
 	tmpDir := t.TempDir()
-	originalWd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(originalWd) })
-	_ = os.Chdir(tmpDir)
+	t.Chdir(tmpDir)
 
 	repoName := "main-repo"
 	repoPath := filepath.Join(tmpDir, repoName)
 
-	t.Run("Full Polyglot Lifecycle", func(t *testing.T) {
-		// 1. Root init
-		_, err := runCLI("new", repoName, "--with", "git,makefile")
-		if err != nil {
-			t.Fatalf("Root init failed: %v", err)
-		}
+	// Root initialization and Go scaffolding do not need npm, so keep them
+	// outside the shell-fixture guard. They are runnable in local Windows runs
+	// even though Windows CI still excludes ./tests.
+	if _, err := runCLI("new", repoName, "--with", "git,makefile"); err != nil {
+		t.Fatalf("Root init failed: %v", err)
+	}
+	if _, err := runCLI("apply", "--lang", "go", filepath.Join(repoPath, "backend")); err != nil {
+		t.Fatalf("Backend failed: %v", err)
+	}
 
-		// 2. Subprojects
-		_, err = runCLI("apply", "--lang", "go", filepath.Join(repoPath, "backend"))
-		if err != nil {
-			t.Fatalf("Backend failed: %v", err)
+	t.Run("Go Makefile orchestration", func(t *testing.T) {
+		if _, err := runCLI("apply", "--with", "makefile", repoPath); err != nil {
+			t.Fatalf("Makefile apply failed: %v", err)
 		}
-		_, err = runCLI("apply", "--lang", "svelte", filepath.Join(repoPath, "frontend"))
-		if err != nil {
+		if content := readTestMakefile(t, repoPath); !strings.Contains(content, "MAKE_BUILD_COMMAND_go") {
+			t.Error("Makefile failed to include the Go subproject")
+		}
+	})
+
+	t.Run("Svelte frontend and Makefile orchestration", func(t *testing.T) {
+		skipUnlessShellFixture(t)
+		binDir := installFakeNpm(t, t.TempDir())
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		if _, err := runCLI("apply", "--lang", "svelte", filepath.Join(repoPath, "frontend")); err != nil {
 			t.Fatalf("Frontend failed: %v", err)
 		}
+		if _, err := runCLI("apply", "--with", "makefile", repoPath); err != nil {
+			t.Fatalf("Makefile apply failed: %v", err)
+		}
 
-		// 3. Final verification of orchestrated targets
-		_, _ = runCLI("apply", "--with", "makefile", repoPath)
-
-		// G304: repoPath is a test-controlled temporary directory.
-		//nolint:gosec
-		makefile, _ := os.ReadFile(filepath.Join(repoPath, "Makefile"))
-		content := string(makefile)
+		content := readTestMakefile(t, repoPath)
 		if !strings.Contains(content, "MAKE_BUILD_COMMAND_go") || !strings.Contains(content, "MAKE_BUILD_COMMAND_svelte") {
 			t.Error("Makefile failed to unify subprojects")
 		}
 	})
+}
+
+func readTestMakefile(t *testing.T, repoPath string) string {
+	t.Helper()
+	makefile, err := os.ReadFile(filepath.Join(repoPath, "Makefile")) //nolint:gosec // test-controlled temporary directory
+	if err != nil {
+		t.Fatalf("reading Makefile: %v", err)
+	}
+	return string(makefile)
 }
 
 // --- Safety & Rollback Tests ---
