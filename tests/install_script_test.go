@@ -6,6 +6,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,19 +214,32 @@ func requireBash(t *testing.T) string {
 	return bash
 }
 
+// findModuleRoot walks up from the current directory to the nearest directory
+// that contains go.mod. It is used once, from TestMain.
+func findModuleRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no go.mod found above %s", dir)
+		}
+		dir = parent
+	}
+}
+
 // installScriptPath resolves the absolute path to install.sh in the repo root.
+// It does not use runtime.Caller: under -trimpath that returns a module-relative
+// path, which would resolve against the working directory and break. The root is
+// captured in TestMain, so tests that change directory (t.Chdir) still find it.
 func installScriptPath(t *testing.T) string {
 	t.Helper()
-	// Resolve from this source file, not the working directory: tests that
-	// change directory (t.Chdir) must still find the script.
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("resolve install.sh path: cannot locate test source")
-	}
-	path, err := filepath.Abs(filepath.Join(filepath.Dir(thisFile), "..", "install.sh"))
-	if err != nil {
-		t.Fatalf("resolve install.sh path: %v", err)
-	}
+	path := filepath.Join(repoRootDir, "install.sh")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("install.sh not found at %s: %v", path, err)
 	}
@@ -582,6 +596,9 @@ func TestInstallScriptRefusesExistingDirectoryAtBinaryPath(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected installer to fail when a directory exists at the binary path\noutput:\n%s", out)
 	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("expected the refusal message, got:\n%s", out)
+	}
 
 	entries, readErr := os.ReadDir(target)
 	if readErr != nil {
@@ -614,6 +631,9 @@ func TestInstallScriptRefusesSymlinkAtBinaryPath(t *testing.T) {
 	out, err := runInstaller(t, stubDir, "success", prefix)
 	if err == nil {
 		t.Fatalf("expected installer to fail when a symlink exists at the binary path\noutput:\n%s", out)
+	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("expected the refusal message, got:\n%s", out)
 	}
 
 	info, lstatErr := os.Lstat(link)
