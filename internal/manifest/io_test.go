@@ -6,6 +6,7 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"scbake/internal/types"
 	"scbake/internal/util/fileutil"
 	"sync"
@@ -164,8 +165,9 @@ func TestFindProjectRoot_RelativeAndDotDot(t *testing.T) {
 	}
 }
 
-// TestFindProjectRoot_DeepTreeTerminates guards against unbounded walking or a
-// per-level cost regression on a deep marker-less tree.
+// TestFindProjectRoot_DeepTreeTerminates catches a gross cost blowup on a deep
+// marker-less tree. Non-termination is caught by the test timeout; the
+// wall-clock bound below catches slowness without encoding per-level costs.
 func TestFindProjectRoot_DeepTreeTerminates(t *testing.T) {
 	base := t.TempDir()
 	skipIfAncestorHasMarker(t, base)
@@ -188,8 +190,17 @@ func TestFindProjectRoot_DeepTreeTerminates(t *testing.T) {
 			t.Fatalf("deep tree fallback mismatch. Want %s, Got %s", deep, found)
 		}
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("100 deep-tree discoveries took %s, want < 2s", elapsed)
+	// Keep the tight non-Windows bound, but allow Windows headroom:
+	// windows-latest (windows-2025-vs2026) observed 2.0271552s in run
+	// 44590971567/job 135796851431; 10s leaves ~5x headroom. This bound
+	// catches a gross cost blowup; non-termination is caught by the test
+	// timeout.
+	bound := 2 * time.Second
+	if runtime.GOOS == "windows" {
+		bound = 10 * time.Second
+	}
+	if elapsed := time.Since(start); elapsed > bound {
+		t.Errorf("100 deep-tree discoveries took %s, want < %s", elapsed, bound)
 	}
 }
 
