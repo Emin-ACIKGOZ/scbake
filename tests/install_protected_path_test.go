@@ -321,53 +321,65 @@ func TestInstallScriptRefusesSymlinkUnderNonTraversablePrefix(t *testing.T) {
 	installStubSudo(t, stubDir)
 
 	root := t.TempDir()
-	parent := makeNonTraversableParent(t, root)
-	installDir := filepath.Join(parent, "scbake-bin")
-	realTarget := filepath.Join(root, "managed-scbake")
+	parent, installDir, realTarget, link := createNonTraversableSymlinkFixture(t, root)
+	sudoLog := filepath.Join(root, "sudo.log")
+	out, err := runInstallerPinned(t, stubDir, "v9.9.9", installDir, sudoLog, "STUB_SUDO_UNLOCK="+parent)
+	assertSymlinkInstallRefused(t, out, err)
+	assertSymlinkAndTargetUnchanged(t, parent, link, realTarget, out)
+	assertSudoLogged(t, sudoLog, "test -L")
+}
+
+func createNonTraversableSymlinkFixture(t *testing.T, root string) (parent, installDir, realTarget, link string) {
+	t.Helper()
+	parent = makeNonTraversableParent(t, root)
+	installDir = filepath.Join(parent, "scbake-bin")
+	realTarget = filepath.Join(root, "managed-scbake")
 	if err := os.WriteFile(realTarget, []byte("original"), 0o600); err != nil {
 		t.Fatalf("write link target: %v", err)
 	}
-
-	// Build the fixture while the parent is open, then close it again.
 	if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // fixture setup
 		t.Fatalf("open parent for fixture: %v", err)
 	}
 	if err := os.Mkdir(installDir, 0o750); err != nil {
 		t.Fatalf("create install dir: %v", err)
 	}
-	link := filepath.Join(installDir, "scbake")
+	link = filepath.Join(installDir, "scbake")
 	if err := os.Symlink(realTarget, link); err != nil {
 		t.Skipf("symlinks unsupported here: %v", err)
 	}
 	if err := os.Chmod(parent, 0); err != nil {
 		t.Fatalf("close parent again: %v", err)
 	}
+	return parent, installDir, realTarget, link
+}
 
-	sudoLog := filepath.Join(root, "sudo.log")
-	out, err := runInstallerPinned(t, stubDir, "v9.9.9", installDir, sudoLog, "STUB_SUDO_UNLOCK="+parent)
+func assertSymlinkInstallRefused(t *testing.T, out string, err error) {
+	t.Helper()
 	if err == nil {
-		t.Fatalf("expected installer to refuse a symlink under a non-traversable prefix\noutput:\n%s", out)
+		t.Fatalf("expected installer to refuse a symlink under a non-traversable prefix\\noutput:\\n%s", out)
 	}
 	if !strings.Contains(out, "Refusing to install") {
-		t.Errorf("expected the refusal message, got:\n%s", out)
+		t.Errorf("expected the refusal message, got:\\n%s", out)
 	}
+}
 
+func assertSymlinkAndTargetUnchanged(t *testing.T, parent, link, realTarget, out string) {
+	t.Helper()
 	if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // inspect result
 		t.Fatalf("open parent for inspection: %v", err)
 	}
-	info, lstatErr := os.Lstat(link)
-	if lstatErr != nil {
-		t.Fatalf("symlink removed: %v", lstatErr)
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("symlink removed: %v", err)
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("symlink was replaced; mode: %v\noutput:\n%s", info.Mode(), out)
+		t.Errorf("symlink was replaced; mode: %v\\noutput:\\n%s", info.Mode(), out)
 	}
-	data, readErr := os.ReadFile(realTarget) //nolint:gosec // test artifact
-	if readErr != nil {
-		t.Fatalf("read link target: %v", readErr)
+	data, err := os.ReadFile(realTarget) //nolint:gosec // test artifact
+	if err != nil {
+		t.Fatalf("read link target: %v", err)
 	}
 	if string(data) != "original" {
-		t.Errorf("link target was overwritten: %q\noutput:\n%s", data, out)
+		t.Errorf("link target was overwritten: %q\\noutput:\\n%s", data, out)
 	}
-	assertSudoLogged(t, sudoLog, "test -L")
 }
