@@ -6,6 +6,7 @@ package integration
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -213,13 +214,32 @@ func requireBash(t *testing.T) string {
 	return bash
 }
 
+// findModuleRoot walks up from the current directory to the nearest directory
+// that contains go.mod. It is used once, from TestMain.
+func findModuleRoot() (string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("no go.mod found above %s", dir)
+		}
+		dir = parent
+	}
+}
+
 // installScriptPath resolves the absolute path to install.sh in the repo root.
+// It does not use runtime.Caller: under -trimpath that returns a module-relative
+// path, which would resolve against the working directory and break. The root is
+// captured in TestMain, so tests that change directory (t.Chdir) still find it.
 func installScriptPath(t *testing.T) string {
 	t.Helper()
-	path, err := filepath.Abs(filepath.Join("..", "install.sh"))
-	if err != nil {
-		t.Fatalf("resolve install.sh path: %v", err)
-	}
+	path := filepath.Join(repoRootDir, "install.sh")
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("install.sh not found at %s: %v", path, err)
 	}
@@ -535,5 +555,142 @@ func TestInstallScriptChecksumVerificationStatic(t *testing.T) {
 		if !strings.Contains(content, want) {
 			t.Errorf("install.sh is missing fatal checksum handling (%q absent)", want)
 		}
+	}
+}
+
+// TestInstallScriptRelativePrefixInstallsInInvocationDir is the regression for
+// the installer resolving a relative prefix after entering its temporary
+// download directory. The binary must land in the directory the user ran the
+// installer from, not in the temp dir that is deleted on exit.
+func TestInstallScriptRelativePrefixInstallsInInvocationDir(t *testing.T) {
+	stubDir := setupStubBinaries(t)
+	work := t.TempDir()
+	t.Chdir(work)
+
+	out, err := runInstaller(t, stubDir, "success", "rel")
+	if err != nil {
+		t.Fatalf("expected a successful install, got %v\noutput:\n%s", err, out)
+	}
+
+	if _, statErr := os.Stat(filepath.Join(work, "rel", "scbake")); statErr != nil {
+		t.Errorf("expected binary at %s, stat error: %v\noutput:\n%s", filepath.Join(work, "rel", "scbake"), statErr, out)
+	}
+}
+
+// TestInstallScriptRefusesExistingDirectoryAtBinaryPath checks that an existing
+// directory at <prefix>/scbake makes the installer fail without touching it and
+// without nesting the binary inside it.
+func TestInstallScriptRefusesExistingDirectoryAtBinaryPath(t *testing.T) {
+	stubDir := setupStubBinaries(t)
+	prefix := t.TempDir()
+	target := installedBinaryPath(prefix)
+	if err := os.Mkdir(target, 0o750); err != nil {
+		t.Fatalf("create directory at binary path: %v", err)
+	}
+	keep := filepath.Join(target, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write marker file: %v", err)
+	}
+
+	out, err := runInstaller(t, stubDir, "success", prefix)
+	if err == nil {
+		t.Fatalf("expected installer to fail when a directory exists at the binary path\noutput:\n%s", out)
+	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("expected the refusal message, got:\n%s", out)
+	}
+
+	entries, readErr := os.ReadDir(target)
+	if readErr != nil {
+		t.Fatalf("read existing directory: %v", readErr)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Errorf("existing directory was modified; entries: %v\noutput:\n%s", names, out)
+	}
+}
+
+// TestInstallScriptRefusesSymlinkAtBinaryPath checks that a symlink at
+// <prefix>/scbake makes the installer fail and leaves both the link and its
+// target untouched.
+func TestInstallScriptRefusesSymlinkAtBinaryPath(t *testing.T) {
+	stubDir := setupStubBinaries(t)
+	prefix := t.TempDir()
+	realTarget := filepath.Join(t.TempDir(), "managed-scbake")
+	if err := os.WriteFile(realTarget, []byte("original"), 0o600); err != nil {
+		t.Fatalf("write link target: %v", err)
+	}
+	link := installedBinaryPath(prefix)
+	if err := os.Symlink(realTarget, link); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	out, err := runInstaller(t, stubDir, "success", prefix)
+	if err == nil {
+		t.Fatalf("expected installer to fail when a symlink exists at the binary path\noutput:\n%s", out)
+	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("expected the refusal message, got:\n%s", out)
+	}
+
+	info, lstatErr := os.Lstat(link)
+	if lstatErr != nil {
+		t.Fatalf("symlink removed: %v", lstatErr)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink was replaced by a regular file; mode: %v\noutput:\n%s", info.Mode(), out)
+	}
+	data, readErr := os.ReadFile(realTarget) //nolint:gosec // test artifact
+	if readErr != nil {
+		t.Fatalf("read link target: %v", readErr)
+	}
+	if string(data) != "original" {
+		t.Errorf("link target was overwritten: %q\noutput:\n%s", data, out)
+	}
+}
+
+// TestInstallScriptPrefixWithSpacesAndQuotes checks that a relative prefix
+// containing spaces and a single quote is resolved and installed correctly.
+func TestInstallScriptPrefixWithSpacesAndQuotes(t *testing.T) {
+	stubDir := setupStubBinaries(t)
+	work := t.TempDir()
+	t.Chdir(work)
+	prefix := "my bin's dir"
+
+	out, err := runInstaller(t, stubDir, "success", prefix)
+	if err != nil {
+		t.Fatalf("expected a successful install, got %v\noutput:\n%s", err, out)
+	}
+	if _, statErr := os.Stat(filepath.Join(work, prefix, "scbake")); statErr != nil {
+		t.Errorf("expected binary at %s, stat error: %v\noutput:\n%s", filepath.Join(work, prefix, "scbake"), statErr, out)
+	}
+}
+
+// TestInstallScriptDriveLetterLikePrefixIsRelativeOnUnix checks that on Unix a
+// prefix that looks like a Windows drive path ("c:foo", "c:/foo") is a relative
+// name and is resolved against the invocation directory, not treated as an
+// absolute path that lands under the temporary download directory.
+func TestInstallScriptDriveLetterLikePrefixIsRelativeOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("drive-letter paths are absolute on Windows")
+	}
+	for _, prefix := range []string{"c:foo", "c:/foo"} {
+		t.Run(prefix, func(t *testing.T) {
+			stubDir := setupStubBinaries(t)
+			work := t.TempDir()
+			t.Chdir(work)
+
+			out, err := runInstaller(t, stubDir, "success", prefix)
+			if err != nil {
+				t.Fatalf("expected a successful install, got %v\noutput:\n%s", err, out)
+			}
+			want := filepath.Join(work, prefix, "scbake")
+			if _, statErr := os.Stat(want); statErr != nil {
+				t.Errorf("expected binary at %s, stat error: %v\noutput:\n%s", want, statErr, out)
+			}
+		})
 	}
 }
