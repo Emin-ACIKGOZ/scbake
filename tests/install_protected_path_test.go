@@ -16,9 +16,10 @@ import (
 
 // stubSudoScript is a deterministic stand-in for sudo. It records every
 // invocation, accepts `sudo -v`, and emulates privilege only where install.sh
-// needs it: `mkdir -p` under a parent the test made read-only. `mv` is executed
-// as-is because the destination directory is owned by the test user once the
-// stub has created it.
+// needs it: `mkdir -p`, `mv` and `test` under a parent the test made
+// unreadable or read-only. When STUB_SUDO_UNLOCK names a directory, `mv` and
+// `test` run with that directory temporarily made owner-traversable and
+// writable, the way root reaches a 0700 root-owned prefix.
 const stubSudoScript = `#!/usr/bin/env bash
 if [ -n "${STUB_SUDO_LOG:-}" ]; then
     printf '%s\n' "$*" >> "$STUB_SUDO_LOG"
@@ -31,6 +32,21 @@ fi
 if [ "$1" = "-v" ]; then
     exit 0
 fi
+
+# run_unlocked runs the command as-is, or with STUB_SUDO_UNLOCK temporarily
+# made traversable and writable, then restores its mode.
+run_unlocked() {
+    local orig status
+    if [ -n "${STUB_SUDO_UNLOCK:-}" ] && [ -d "$STUB_SUDO_UNLOCK" ]; then
+        orig=$(stat -c '%a' "$STUB_SUDO_UNLOCK" 2>/dev/null || stat -f '%Lp' "$STUB_SUDO_UNLOCK")
+        chmod u+rwx "$STUB_SUDO_UNLOCK" || return 1
+        "$@"
+        status=$?
+        chmod "$orig" "$STUB_SUDO_UNLOCK" || return 1
+        return "$status"
+    fi
+    "$@"
+}
 
 if [ "$1" = "mkdir" ]; then
     shift
@@ -47,7 +63,7 @@ if [ "$1" = "mkdir" ]; then
     parent=$(dirname "$dir")
     if [ -d "$parent" ]; then
         original=$(stat -c '%a' "$parent" 2>/dev/null || stat -f '%Lp' "$parent")
-        chmod u+w "$parent" || exit 1
+        chmod u+rwx "$parent" || exit 1
         mkdir -p "$dir"
         status=$?
         chmod "$original" "$parent" || exit 1
@@ -57,29 +73,31 @@ if [ "$1" = "mkdir" ]; then
     exit $?
 fi
 
-if [ "$1" = "mv" ]; then
-    shift
-    exec mv "$@"
+if [ "$1" = "mv" ] || [ "$1" = "test" ]; then
+    run_unlocked "$@"
+    exit $?
 fi
 
 exit 1
 `
 
 // runInstallerPinned runs install.sh for an explicit version (no GitHub API
-// call) with the stubbed PATH and records sudo invocations.
-func runInstallerPinned(t *testing.T, stubDir, version, installDir, sudoLog string) (string, error) {
+// call) with the stubbed PATH and records sudo invocations. extraEnv entries
+// ("KEY=value") are appended to the environment.
+func runInstallerPinned(t *testing.T, stubDir, version, installDir, sudoLog string, extraEnv ...string) (string, error) {
 	t.Helper()
 	bash := requireBash(t)
 	script := installScriptPath(t)
 
 	cmd := exec.CommandContext(context.Background(), bash, script, version, installDir) //nolint:gosec // test invocation
-	env := make([]string, 0, len(os.Environ())+3)
+	env := make([]string, 0, len(os.Environ())+3+len(extraEnv))
 	for _, e := range os.Environ() {
 		if strings.HasPrefix(e, "PATH=") ||
 			strings.HasPrefix(e, "QUIET=") ||
 			strings.HasPrefix(e, "STUB_MODE=") ||
 			strings.HasPrefix(e, "STUB_CURL_LOG=") ||
-			strings.HasPrefix(e, "STUB_SUDO_LOG=") {
+			strings.HasPrefix(e, "STUB_SUDO_LOG=") ||
+			strings.HasPrefix(e, "STUB_SUDO_UNLOCK=") {
 			continue
 		}
 		env = append(env, e)
@@ -89,6 +107,7 @@ func runInstallerPinned(t *testing.T, stubDir, version, installDir, sudoLog stri
 		"STUB_MODE=success",
 		"STUB_SUDO_LOG="+sudoLog,
 	)
+	env = append(env, extraEnv...)
 	cmd.Env = env
 
 	var out bytes.Buffer
@@ -118,6 +137,27 @@ func makeReadOnlyParent(t *testing.T, root string) string {
 	}
 	if err := os.Chmod(parent, 0o555); err != nil { //nolint:gosec // emulate a root-owned parent
 		t.Fatalf("protect parent: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o755); err != nil { //nolint:gosec // allow TempDir cleanup
+			t.Errorf("restore parent permissions: %v", err)
+		}
+	})
+	return parent
+}
+
+// makeNonTraversableParent creates root/opt with mode 0000, so the test user can
+// neither list nor enter it. This is the unprivileged view of a root-owned 0700
+// prefix: any check made without sudo reports its contents as absent. The mode
+// is restored afterwards so t.TempDir can clean up.
+func makeNonTraversableParent(t *testing.T, root string) string {
+	t.Helper()
+	parent := filepath.Join(root, "opt")
+	if err := os.Mkdir(parent, 0o750); err != nil {
+		t.Fatalf("create protected parent: %v", err)
+	}
+	if err := os.Chmod(parent, 0); err != nil {
+		t.Fatalf("make parent non-traversable: %v", err)
 	}
 	t.Cleanup(func() {
 		if err := os.Chmod(parent, 0o755); err != nil { //nolint:gosec // allow TempDir cleanup
@@ -227,4 +267,107 @@ func TestInstallScriptMkdirFailureNoSudo(t *testing.T) {
 		t.Errorf("installer offered sudo for a non-permission failure:\n%s", out)
 	}
 	assertSudoNotInvoked(t, sudoLog)
+}
+
+// TestInstallScriptNonTraversablePrefixInstallsWithSudo is the regression for a
+// false failure: when the prefix cannot be entered without privileges, the
+// binary is moved with sudo, and the post-install check must also run with
+// sudo. An unprivileged `test -f` would report a successful install as failed.
+func TestInstallScriptNonTraversablePrefixInstallsWithSudo(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: mode 0000 does not block access, so no sudo would be needed")
+	}
+	stubDir := setupStubBinaries(t)
+	installStubSudo(t, stubDir)
+
+	root := t.TempDir()
+	parent := makeNonTraversableParent(t, root)
+	installDir := filepath.Join(parent, "scbake-bin")
+	sudoLog := filepath.Join(root, "sudo.log")
+
+	out, err := runInstallerPinned(t, stubDir, "v9.9.9", installDir, sudoLog, "STUB_SUDO_UNLOCK="+parent)
+	if err != nil {
+		t.Fatalf("expected a successful install under a non-traversable prefix, got %v\noutput:\n%s", err, out)
+	}
+	if strings.Contains(out, "Install verification failed") {
+		t.Fatalf("post-install check ran unprivileged and reported a false failure:\n%s", out)
+	}
+
+	// The test user still cannot enter parent; open it only to inspect the result.
+	if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // inspect result
+		t.Fatalf("open parent for inspection: %v", err)
+	}
+	info, statErr := os.Lstat(filepath.Join(installDir, "scbake"))
+	if statErr != nil {
+		t.Fatalf("installed binary missing: %v", statErr)
+	}
+	if !info.Mode().IsRegular() {
+		t.Errorf("installed binary is not a regular file: mode %v", info.Mode())
+	}
+
+	assertSudoLogged(t, sudoLog, "mkdir -p", "mv", "test -f")
+}
+
+// TestInstallScriptRefusesSymlinkUnderNonTraversablePrefix checks that a symlink
+// at <prefix>/scbake is refused when the prefix can only be inspected with sudo.
+// The unprivileged early check cannot see the link, so the refusal must come
+// from the check made with sudo before the move. The link and its target must be
+// left untouched.
+func TestInstallScriptRefusesSymlinkUnderNonTraversablePrefix(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: mode 0000 does not block access, so no sudo would be needed")
+	}
+	stubDir := setupStubBinaries(t)
+	installStubSudo(t, stubDir)
+
+	root := t.TempDir()
+	parent := makeNonTraversableParent(t, root)
+	installDir := filepath.Join(parent, "scbake-bin")
+	realTarget := filepath.Join(root, "managed-scbake")
+	if err := os.WriteFile(realTarget, []byte("original"), 0o600); err != nil {
+		t.Fatalf("write link target: %v", err)
+	}
+
+	// Build the fixture while the parent is open, then close it again.
+	if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // fixture setup
+		t.Fatalf("open parent for fixture: %v", err)
+	}
+	if err := os.Mkdir(installDir, 0o750); err != nil {
+		t.Fatalf("create install dir: %v", err)
+	}
+	link := filepath.Join(installDir, "scbake")
+	if err := os.Symlink(realTarget, link); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+	if err := os.Chmod(parent, 0); err != nil {
+		t.Fatalf("close parent again: %v", err)
+	}
+
+	sudoLog := filepath.Join(root, "sudo.log")
+	out, err := runInstallerPinned(t, stubDir, "v9.9.9", installDir, sudoLog, "STUB_SUDO_UNLOCK="+parent)
+	if err == nil {
+		t.Fatalf("expected installer to refuse a symlink under a non-traversable prefix\noutput:\n%s", out)
+	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("expected the refusal message, got:\n%s", out)
+	}
+
+	if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // inspect result
+		t.Fatalf("open parent for inspection: %v", err)
+	}
+	info, lstatErr := os.Lstat(link)
+	if lstatErr != nil {
+		t.Fatalf("symlink removed: %v", lstatErr)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink was replaced; mode: %v\noutput:\n%s", info.Mode(), out)
+	}
+	data, readErr := os.ReadFile(realTarget) //nolint:gosec // test artifact
+	if readErr != nil {
+		t.Fatalf("read link target: %v", readErr)
+	}
+	if string(data) != "original" {
+		t.Errorf("link target was overwritten: %q\noutput:\n%s", data, out)
+	}
+	assertSudoLogged(t, sudoLog, "test -L")
 }
