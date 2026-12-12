@@ -356,10 +356,10 @@ func createNonTraversableSymlinkFixture(t *testing.T, root string) (parent, inst
 func assertSymlinkInstallRefused(t *testing.T, out string, err error) {
 	t.Helper()
 	if err == nil {
-		t.Fatalf("expected installer to refuse a symlink under a non-traversable prefix\\noutput:\\n%s", out)
+		t.Fatalf("expected installer to refuse a symlink under a non-traversable prefix\noutput:\n%s", out)
 	}
 	if !strings.Contains(out, "Refusing to install") {
-		t.Errorf("expected the refusal message, got:\\n%s", out)
+		t.Errorf("expected the refusal message, got:\n%s", out)
 	}
 }
 
@@ -373,13 +373,13 @@ func assertSymlinkAndTargetUnchanged(t *testing.T, parent, link, realTarget, out
 		t.Fatalf("symlink removed: %v", err)
 	}
 	if info.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("symlink was replaced; mode: %v\\noutput:\\n%s", info.Mode(), out)
+		t.Errorf("symlink was replaced; mode: %v\noutput:\n%s", info.Mode(), out)
 	}
 	data, err := os.ReadFile(realTarget) //nolint:gosec // test artifact
 	if err != nil {
 		t.Fatalf("read link target: %v", err)
 	}
 	if string(data) != "original" {
-		t.Errorf("link target was overwritten: %q\\noutput:\\n%s", data, out)
+		t.Errorf("link target was overwritten: %q\noutput:\n%s", data, out)
 	}
 }
