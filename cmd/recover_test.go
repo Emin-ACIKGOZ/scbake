@@ -137,6 +137,37 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 		t.Fatalf("refused recover removed the post-crash file: %v", err)
 	}
 
+	// A symlinked root must preview the same files and name the real directory,
+	// because recovery canonicalizes the root and deletes the real one.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatalf("create symlink to project root: %v", err)
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetFlags()
+	linkOut := captureStdout(t, func() {
+		dryErr = executeCLI("recover", "--dry-run", link)
+	})
+	if dryErr != nil {
+		t.Fatalf("recover --dry-run through symlink error = %v", dryErr)
+	}
+	for _, want := range []string{"POST_CRASH.txt", "main.go", realRoot} {
+		if !strings.Contains(linkOut, want) {
+			t.Errorf("recover --dry-run through symlink missing %q: %q", want, linkOut)
+		}
+	}
+
+	resetFlags()
+	if err := executeCLI("recover", link); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("recover through symlink without --force error = %v, want refusal that names --force", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "POST_CRASH.txt")); err != nil {
+		t.Fatalf("refused recover through symlink removed the post-crash file: %v", err)
+	}
+
 	resetFlags()
 	if err := executeCLI("recover", "--force", root); err != nil {
 		t.Fatalf("recover --force error = %v", err)
