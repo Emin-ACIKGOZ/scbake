@@ -148,7 +148,7 @@ func TestRecoverContextCanceledBeforeRecovery(t *testing.T) {
 	if _, err := ListPendingContext(ctx, root); !errors.Is(err, context.Canceled) {
 		t.Errorf("ListPendingContext error = %v, want context.Canceled", err)
 	}
-	recovered, err := RecoverContext(ctx, root, false)
+	recovered, err := RecoverContext(ctx, root, false, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("RecoverContext error = %v, want context.Canceled", err)
 	}
@@ -219,7 +219,7 @@ func TestRecoverContextStopsBetweenEntries(t *testing.T) {
 	// removed first; the next context check then cancels before second is
 	// touched.
 	ctx := &cancelWhenGoneContext{Context: context.Background(), path: first}
-	recovered, err := RecoverContext(ctx, root, false)
+	recovered, err := RecoverContext(ctx, root, false, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("RecoverContext error = %v, want context.Canceled", err)
 	}
@@ -262,13 +262,13 @@ func TestRecoverNewCompletesRootRemovalAfterCancellation(t *testing.T) {
 	markJournalOwnerDead(t, tx.tempDir, 1<<30)
 
 	ctx := &cancelWhenGoneContext{Context: context.Background(), path: tx.tempDir}
-	_, err = RecoverContext(ctx, root, false)
+	_, err = RecoverContext(ctx, root, false, false)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("RecoverContext error = %v, want nil or context.Canceled", err)
 	}
 
 	if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
-		if _, retryErr := RecoverContext(context.Background(), root, false); retryErr != nil {
+		if _, retryErr := RecoverContext(context.Background(), root, false, true); retryErr != nil {
 			t.Fatalf("retry after canceled root removal failed: %v", retryErr)
 		}
 		if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
@@ -308,7 +308,7 @@ func TestRecoverNewRetriesAfterRootRemovalFailure(t *testing.T) {
 		return errors.New("injected root removal failure")
 	}
 
-	if _, err := RecoverContext(context.Background(), root, false); err == nil {
+	if _, err := RecoverContext(context.Background(), root, false, true); err == nil {
 		t.Fatal("RecoverContext succeeded despite the injected root removal failure")
 	}
 	if _, statErr := os.Stat(root); statErr != nil {
@@ -319,7 +319,7 @@ func TestRecoverNewRetriesAfterRootRemovalFailure(t *testing.T) {
 	}
 
 	renameRootForRemoval = originalRename
-	recovered, err := RecoverContext(context.Background(), root, false)
+	recovered, err := RecoverContext(context.Background(), root, false, true)
 	if err != nil {
 		t.Fatalf("retry after failed root removal failed: %v", err)
 	}

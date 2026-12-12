@@ -64,7 +64,7 @@ deleted.`,
 			}
 			for _, tx := range pending {
 				if tx.Alive {
-					return fmt.Errorf("transaction in %s is still running (pid %d)", tx.Dir, tx.PID)
+					return fmt.Errorf("transaction in %q is still running (pid %d)", tx.Dir, tx.PID)
 				}
 				action := "recover"
 				if recoverDiscardFlag {
@@ -76,7 +76,7 @@ deleted.`,
 					}
 					continue
 				}
-				fmt.Printf("Would %s transaction in %s (pid %d).\n", action, tx.Dir, tx.PID)
+				fmt.Printf("Would %s transaction in %q (pid %d).\n", action, tx.Dir, tx.PID)
 			}
 			if len(pending) == 0 {
 				fmt.Println("No interrupted transaction found.")
@@ -84,19 +84,8 @@ deleted.`,
 			return nil
 		}
 
-		if !recoverDiscardFlag && !force {
-			pending, err := transaction.ListPendingContext(ctx, rootPath)
-			if err != nil {
-				return err
-			}
-			for _, tx := range pending {
-				if tx.RemovesRoot && !tx.Alive {
-					return fmt.Errorf("recovering the interrupted 'new' in %s deletes project directory %s and every file in it; run 'scbake recover --dry-run' to review them, then rerun with --force", tx.Dir, rootPath)
-				}
-			}
-		}
 
-		recovered, err := transaction.RecoverContext(ctx, rootPath, recoverDiscardFlag)
+		recovered, err := transaction.RecoverContext(ctx, rootPath, recoverDiscardFlag, force)
 		if err != nil {
 			return err
 		}
@@ -123,7 +112,7 @@ func printRootRemoval(rootPath string, tx transaction.PendingTransaction) error 
 			return err
 		}
 		if d.IsDir() {
-			if path != rootPath && d.Name() == fileutil.InternalDir {
+			if path == filepath.Join(rootPath, fileutil.InternalDir) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -136,16 +125,16 @@ func printRootRemoval(rootPath string, tx transaction.PendingTransaction) error 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("listing project root %s: %w", rootPath, err)
+		return fmt.Errorf("listing project root %q: %w", rootPath, err)
 	}
 
-	fmt.Printf("Would recover transaction in %s (pid %d) by deleting project root %s and everything in it:\n", tx.Dir, tx.PID, rootPath)
+	fmt.Printf("Would recover transaction in %q (pid %d) by deleting project root %q and everything in it:\n", tx.Dir, tx.PID, rootPath)
 	for i, file := range files {
 		if i == maxPreviewFiles {
 			fmt.Printf("  ... and %d more\n", len(files)-maxPreviewFiles)
 			break
 		}
-		fmt.Printf("  %s\n", file)
+		fmt.Printf("  %q\n", file)
 	}
 	fmt.Printf("%d file(s) would be deleted. Rerun with --force to delete them.\n", len(files))
 	return nil
