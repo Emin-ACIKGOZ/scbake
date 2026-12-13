@@ -41,7 +41,9 @@ func TestBinaryUsageOnFlagAndArgErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping binary build in short mode")
 	}
-	bin := filepath.Join(t.TempDir(), "scbake")
+	// Windows only runs files with an executable extension, so name the binary
+	// with .exe on every platform.
+	bin := filepath.Join(t.TempDir(), "scbake.exe")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, ".") //nolint:gosec // fixed arguments in a test
 	build.Dir = ".."
 	if out, err := build.CombinedOutput(); err != nil {
