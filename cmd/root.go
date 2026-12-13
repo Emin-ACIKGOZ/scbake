@@ -133,7 +133,7 @@ func Execute() {
 	// commands in usageOnErrorCmds need the usage printed here.
 	var usageErr *usageError
 	if errors.As(err, &usageErr) && usageOnErrorCmds[usageErr.cmd] {
-		_, _ = fmt.Fprint(usageErr.cmd.ErrOrStderr(), usageErr.cmd.UsageString())
+		_, _ = fmt.Fprintln(usageErr.cmd.ErrOrStderr(), usageErr.cmd.UsageString())
 	}
 
 	if code := commandExitCode(err, receivedSignal()); code != fileutil.ExitSuccess {
@@ -185,16 +185,20 @@ func init() {
 
 	// For apply, update, and new, runtime errors are reported without the usage
 	// text. Flag and argument errors on these commands still show usage, printed
-	// by Execute after cobra has reported the error. Other commands keep cobra's
-	// default behavior, and commands with an explicit SilenceUsage (accept,
-	// drift, unmanage) do not print usage for flag errors.
+	// by Execute after cobra has reported the error. Every other command keeps
+	// cobra's default behavior, so its runtime errors (including recover and
+	// template) still print usage. Commands with an explicit SilenceUsage
+	// (accept, drift, unmanage) print no usage for flag errors.
 	for _, c := range []*cobra.Command{newCmd, applyCmd, updateCmd} {
 		c.SilenceUsage = true
 		c.Args = usageOnArgError(c.Args)
 		usageOnErrorCmds[c] = true
 	}
 	rootCmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
-		return &usageError{cmd: c, err: err}
+		if usageOnErrorCmds[c] {
+			return &usageError{cmd: c, err: err}
+		}
+		return err
 	})
 }
 

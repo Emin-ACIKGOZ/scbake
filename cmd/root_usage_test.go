@@ -56,6 +56,7 @@ func TestBinaryUsageOnFlagAndArgErrors(t *testing.T) {
 		wantUsage bool
 	}{
 		{"update unknown flag shows usage", []string{"update", "--bogus"}, true},
+		{"update runtime error omits usage", []string{"update"}, false},
 		{"new missing argument shows usage", []string{"new"}, true},
 		{"accept unknown flag respects SilenceUsage", []string{"accept", "--bogus"}, false},
 		{"list missing argument keeps cobra usage", []string{"list"}, true},
