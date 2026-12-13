@@ -863,7 +863,7 @@ func TestRecoverRemoveRootThroughSymlinkedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recovered, err := Recover(alias, false)
+	recovered, err := RecoverContext(context.Background(), alias, false, true)
 	if err != nil {
 		t.Fatalf("Recover through symlink failed: %v", err)
 	}
