@@ -455,12 +455,25 @@ main() {
     # Unix, "c:/foo" is an ordinary relative name and must be resolved too.
     # Strip every trailing slash from PWD, so PWD=// does not yield //prefix.
     local pwd_base="${PWD%"${PWD##*[!/]}"}"
+    local is_windows=0
+    if [[ "$os_arch" == *"windows"* ]]; then
+        is_windows=1
+    fi
     case "$INSTALL_DIR" in
         /*) ;;
         [A-Za-z]:[\\/]*)
-            if [[ "$os_arch" != *"windows"* ]]; then
+            if [ "$is_windows" -eq 0 ]; then
                 INSTALL_DIR="$pwd_base/$INSTALL_DIR"
             fi
+            ;;
+        # Drive-relative (C:foo) and backslash-rooted (\foo, \\server\share)
+        # forms have no meaning relative to $PWD on Windows. Refuse them there
+        # instead of installing to a path built from the working directory.
+        [A-Za-z]:*|\\*)
+            if [ "$is_windows" -eq 1 ]; then
+                die "Unsupported install path '$INSTALL_DIR' on Windows. Use an absolute path such as C:\\dir or /c/dir, or a relative path."
+            fi
+            INSTALL_DIR="$pwd_base/$INSTALL_DIR"
             ;;
         *) INSTALL_DIR="$pwd_base/$INSTALL_DIR" ;;
     esac
@@ -603,6 +616,14 @@ main() {
         fi
 
         use_sudo=1
+    fi
+
+    # sudo exits 1 both when `test` is false and when sudo refuses to run it, so
+    # an "absent" answer from sudo is only trustworthy if sudo can run `test`.
+    # The install directory exists at this point and must test as a directory;
+    # if sudo cannot prove that, stop before anything is moved.
+    if [ "$use_sudo" -eq 1 ] && ! sudo test -d "$INSTALL_DIR"; then
+        die "Cannot inspect '$INSTALL_DIR' with sudo; refusing to install"
     fi
 
     # Re-check the final path with the same privilege as the move, so a
