@@ -57,7 +57,14 @@ The --token flag stores the token in the config file; use the env var to avoid t
 			if err := m.ValidateAdd(args[0], registryAddSubdirectory); err != nil {
 				return err
 			}
-			fmt.Printf("Would add registry %q (%s); no changes written.\n", args[0], templateregistry.RedactURL(args[1]))
+			msg := fmt.Sprintf("Would add registry %q (%s)", args[0], templateregistry.RedactURL(args[1]))
+			if registryAddVersion != "" {
+				msg += fmt.Sprintf(" [version: %s]", registryAddVersion)
+			}
+			if registryAddSubdirectory != "" {
+				msg += fmt.Sprintf(" [subdir: %s]", registryAddSubdirectory)
+			}
+			fmt.Printf("%s; no changes written.\n", msg)
 			return nil
 		}
 		if err := m.Add(args[0], args[1], registryAddToken, registryAddVersion, registryAddSubdirectory); err != nil {
