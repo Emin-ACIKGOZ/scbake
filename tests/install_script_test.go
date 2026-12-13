@@ -652,6 +652,79 @@ func TestInstallScriptRefusesSymlinkAtBinaryPath(t *testing.T) {
 	}
 }
 
+// TestInstallScriptRefusesSymlinkToDirectoryAtBinaryPath is the #249 shape: the
+// symlink at <prefix>/scbake points at a directory, where mv would move the
+// binary inside it. The refusal must leave the link and that directory alone.
+func TestInstallScriptRefusesSymlinkToDirectoryAtBinaryPath(t *testing.T) {
+	stubDir := setupStubBinaries(t)
+	prefix := t.TempDir()
+	realDir := t.TempDir()
+	marker := filepath.Join(realDir, "keep.txt")
+	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write marker file: %v", err)
+	}
+	link := installedBinaryPath(prefix)
+	if err := os.Symlink(realDir, link); err != nil {
+		t.Skipf("symlinks unsupported here: %v", err)
+	}
+
+	out, err := runInstaller(t, stubDir, "success", prefix)
+	if err == nil {
+		t.Fatalf("expected installer to fail when a symlink to a directory exists at the binary path\noutput:\n%s", out)
+	}
+	if !strings.Contains(out, "Refusing to install") {
+		t.Errorf("expected the refusal message, got:\n%s", out)
+	}
+
+	info, lstatErr := os.Lstat(link)
+	if lstatErr != nil {
+		t.Fatalf("symlink removed: %v", lstatErr)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink was replaced; mode: %v\noutput:\n%s", info.Mode(), out)
+	}
+	entries, readErr := os.ReadDir(realDir)
+	if readErr != nil {
+		t.Fatalf("read link target directory: %v", readErr)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keep.txt" {
+		t.Errorf("link target directory was modified; entries: %d\noutput:\n%s", len(entries), out)
+	}
+}
+
+// TestInstallScriptRejectsWindowsOnlyPrefixForms checks that on Windows the
+// drive-relative (C:foo) and backslash-rooted (\foo, \\server\share) prefixes
+// are refused before anything is created, instead of being resolved against
+// $PWD. uname is stubbed so the installer takes its Windows branch on any host.
+func TestInstallScriptRejectsWindowsOnlyPrefixForms(t *testing.T) {
+	const unameStub = "#!/bin/sh\ncase \"$1\" in\n  -m) echo x86_64 ;;\n  *) echo MINGW64_NT-10.0 ;;\nesac\n"
+	for _, prefix := range []string{`C:foo`, `\foo`, `\\server\share`} {
+		t.Run(prefix, func(t *testing.T) {
+			stubDir := setupStubBinaries(t)
+			if err := os.WriteFile(filepath.Join(stubDir, "uname"), []byte(unameStub), 0o755); err != nil { //nolint:gosec // test stub
+				t.Fatalf("write uname stub: %v", err)
+			}
+			work := t.TempDir()
+			t.Chdir(work)
+
+			out, err := runInstallerPinned(t, stubDir, "v9.9.9", prefix, filepath.Join(work, "sudo.log"))
+			if err == nil {
+				t.Fatalf("expected installer to refuse Windows-only prefix %q\noutput:\n%s", prefix, out)
+			}
+			if !strings.Contains(out, "Unsupported install path") {
+				t.Errorf("expected the unsupported-path message, got:\n%s", out)
+			}
+			entries, readErr := os.ReadDir(work)
+			if readErr != nil {
+				t.Fatalf("read work dir: %v", readErr)
+			}
+			if len(entries) != 0 {
+				t.Errorf("installer created %d entries in the invocation directory\noutput:\n%s", len(entries), out)
+			}
+		})
+	}
+}
+
 // TestInstallScriptPrefixWithSpacesAndQuotes checks that a relative prefix
 // containing spaces and a single quote is resolved and installed correctly.
 func TestInstallScriptPrefixWithSpacesAndQuotes(t *testing.T) {
