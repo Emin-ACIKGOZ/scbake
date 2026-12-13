@@ -59,6 +59,7 @@ func TestBinaryUsageOnFlagAndArgErrors(t *testing.T) {
 		{"new missing argument shows usage", []string{"new"}, true},
 		{"accept unknown flag respects SilenceUsage", []string{"accept", "--bogus"}, false},
 		{"list missing argument keeps cobra usage", []string{"list"}, true},
+		{"help unknown topic keeps cobra usage", []string{"help", "bogus"}, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
