@@ -453,14 +453,16 @@ main() {
     # deleted on exit.
     # A drive-letter path (C:\... or C:/...) is absolute only on Windows; on
     # Unix, "c:/foo" is an ordinary relative name and must be resolved too.
+    # Strip every trailing slash from PWD, so PWD=// does not yield //prefix.
+    local pwd_base="${PWD%"${PWD##*[!/]}"}"
     case "$INSTALL_DIR" in
         /*) ;;
         [A-Za-z]:[\\/]*)
             if [[ "$os_arch" != *"windows"* ]]; then
-                INSTALL_DIR="${PWD%/}/$INSTALL_DIR"
+                INSTALL_DIR="$pwd_base/$INSTALL_DIR"
             fi
             ;;
-        *) INSTALL_DIR="${PWD%/}/$INSTALL_DIR" ;;
+        *) INSTALL_DIR="$pwd_base/$INSTALL_DIR" ;;
     esac
     log_info "Location: $INSTALL_DIR"
 
