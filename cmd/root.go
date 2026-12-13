@@ -129,9 +129,11 @@ func Execute() {
 	err := rootCmd.Execute()
 	stopSignals()
 
-	var flagErr *flagUsageError
-	if errors.As(err, &flagErr) {
-		_, _ = fmt.Fprint(flagErr.cmd.ErrOrStderr(), flagErr.cmd.UsageString())
+	// cobra prints usage itself unless the command silences it, so only the
+	// commands in usageOnErrorCmds need the usage printed here.
+	var usageErr *usageError
+	if errors.As(err, &usageErr) && usageOnErrorCmds[usageErr.cmd] {
+		_, _ = fmt.Fprint(usageErr.cmd.ErrOrStderr(), usageErr.cmd.UsageString())
 	}
 
 	if code := commandExitCode(err, receivedSignal()); code != fileutil.ExitSuccess {
@@ -181,21 +183,45 @@ func init() {
 	helpCmd.ValidArgsFunction = completeHelpTopics
 	rootCmd.SetHelpCommand(helpCmd)
 
-	// Runtime errors are reported without the usage text. Flag-parse errors
-	// still show usage, printed by Execute after cobra has reported the error.
-	rootCmd.SilenceUsage = true
+	// For apply, update, and new, runtime errors are reported without the usage
+	// text. Flag and argument errors on these commands still show usage, printed
+	// by Execute after cobra has reported the error. Other commands keep cobra's
+	// default behavior, and commands with an explicit SilenceUsage (accept,
+	// drift, unmanage) do not print usage for flag errors.
+	for _, c := range []*cobra.Command{newCmd, applyCmd, updateCmd} {
+		c.SilenceUsage = true
+		c.Args = usageOnArgError(c.Args)
+		usageOnErrorCmds[c] = true
+	}
 	rootCmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
-		return &flagUsageError{cmd: c, err: err}
+		return &usageError{cmd: c, err: err}
 	})
 }
 
-// flagUsageError marks a flag-parse failure so Execute prints the usage of the
-// command that rejected the flag.
-type flagUsageError struct {
+// usageOnErrorCmds are the commands whose flag and argument errors print usage.
+var usageOnErrorCmds = map[*cobra.Command]bool{}
+
+// usageError marks a flag-parse or argument failure so Execute can print the
+// usage of the command that rejected it.
+type usageError struct {
 	cmd *cobra.Command
 	err error
 }
 
-func (e *flagUsageError) Error() string { return e.err.Error() }
+func (e *usageError) Error() string { return e.err.Error() }
 
-func (e *flagUsageError) Unwrap() error { return e.err }
+func (e *usageError) Unwrap() error { return e.err }
+
+// usageOnArgError wraps a positional-args validator so its failures are
+// reported as usageError.
+func usageOnArgError(validate cobra.PositionalArgs) cobra.PositionalArgs {
+	if validate == nil {
+		return nil
+	}
+	return func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd, args); err != nil {
+			return &usageError{cmd: cmd, err: err}
+		}
+		return nil
+	}
+}
