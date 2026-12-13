@@ -14,7 +14,7 @@ import (
 // config dir, or nil if it does not exist.
 func registryConfigBytes(t *testing.T) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "scbake", "registries.json"))
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "scbake", "registries.json")) //nolint:gosec // test-controlled path
 	if os.IsNotExist(err) {
 		return nil
 	}
