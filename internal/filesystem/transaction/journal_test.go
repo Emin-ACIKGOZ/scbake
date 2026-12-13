@@ -199,7 +199,7 @@ func TestRecoverKeepsLiveManifestTemp(t *testing.T) {
 func TestRecoverLeavesManifestTempWithoutTransaction(t *testing.T) {
 	root := t.TempDir()
 	stray := filepath.Join(root, "scbake.toml.672881248.tmp")
-	if err := os.WriteFile(stray, []byte("partial manifest"), fileutil.PrivateFilePerms); err != nil { //nolint:gosec // test-controlled path
+	if err := os.WriteFile(stray, []byte("partial manifest"), fileutil.PrivateFilePerms); err != nil {
 		t.Fatalf("creating stray temp: %v", err)
 	}
 
