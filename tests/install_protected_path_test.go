@@ -329,6 +329,41 @@ func TestInstallScriptRefusesSymlinkUnderNonTraversablePrefix(t *testing.T) {
 	assertSudoLogged(t, sudoLog, "test -L")
 }
 
+// TestInstallScriptFailsClosedWhenSudoCannotTest covers a sudo that permits
+// mkdir and mv but refuses `test`. sudo exits 1 both for a false test and for a
+// refused command, so an "absent" answer cannot be trusted. The installer must
+// stop before the move rather than write the binary and fail afterwards.
+func TestInstallScriptFailsClosedWhenSudoCannotTest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: chmod 0555 does not block writes, so no sudo would be needed")
+	}
+	stubDir := setupStubBinaries(t)
+	denyTestSudo := strings.Replace(stubSudoScript, `if [ "$1" = "mv" ] || [ "$1" = "test" ]; then`, `if [ "$1" = "mv" ]; then`, 1)
+	if denyTestSudo == stubSudoScript {
+		t.Fatal("stub sudo no longer has the test branch this test relies on")
+	}
+	if err := os.WriteFile(filepath.Join(stubDir, "sudo"), []byte(denyTestSudo), 0o755); err != nil { //nolint:gosec // test stub
+		t.Fatalf("write stub sudo: %v", err)
+	}
+
+	root := t.TempDir()
+	parent := makeReadOnlyParent(t, root)
+	installDir := filepath.Join(parent, "scbake-bin")
+	sudoLog := filepath.Join(root, "sudo.log")
+
+	out, err := runInstallerPinned(t, stubDir, "v9.9.9", installDir, sudoLog)
+	if err == nil {
+		t.Fatalf("expected installer to fail when sudo cannot run test\noutput:\n%s", out)
+	}
+	if !strings.Contains(out, "Cannot inspect") {
+		t.Errorf("expected the sudo inspection failure, got:\n%s", out)
+	}
+	if _, statErr := os.Stat(filepath.Join(installDir, "scbake")); statErr == nil {
+		t.Errorf("binary was installed although sudo could not verify the target\noutput:\n%s", out)
+	}
+	assertSudoLogged(t, sudoLog, "mkdir -p", "test -d")
+}
+
 func createNonTraversableSymlinkFixture(t *testing.T, root string) (parent, installDir, realTarget, link string) {
 	t.Helper()
 	parent = makeNonTraversableParent(t, root)
