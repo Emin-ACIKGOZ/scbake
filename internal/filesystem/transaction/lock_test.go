@@ -943,3 +943,40 @@ func TestAcquireRootLock_ErrorsEscapeControlPaths(t *testing.T) {
 		t.Errorf("lock error did not contain the escaped path: %q", err.Error())
 	}
 }
+
+// TestRecoverInterruptedNewRefusesRootRemovalWithoutForce verifies that the
+// package-level recovery path keeps the project root and its transaction when
+// forceRootRemoval is false, and that the refusal names --force.
+func TestRecoverInterruptedNewRefusesRootRemovalWithoutForce(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "demo")
+	if err := os.Mkdir(root, fileutil.DirPerms); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := NewWithOptions(root, Options{RemoveRootOnRecovery: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(root, "partial.txt")
+	if err := tx.TrackWrite(created, []byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(created, []byte("partial"), fileutil.PrivateFilePerms); err != nil {
+		t.Fatal(err)
+	}
+	markJournalOwnerDead(t, tx.tempDir, 1<<30)
+
+	recovered, err := Recover(root, false)
+	if err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("Recover without force error = %v, want refusal that names --force", err)
+	}
+	if recovered != 0 {
+		t.Errorf("Recover without force handled %d transactions, want 0", recovered)
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Fatalf("refused recovery removed the partial file: %v", err)
+	}
+	if _, err := os.Stat(tx.tempDir); err != nil {
+		t.Fatalf("refused recovery removed the transaction directory: %v", err)
+	}
+}

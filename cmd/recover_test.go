@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,21 @@ import (
 	"scbake/internal/filesystem/transaction"
 	"scbake/internal/util/fileutil"
 )
+
+// restoreCommandContexts records the contexts stored on rootCmd and recoverCmd
+// and restores them in cleanup. Cobra copies the root's context onto a
+// subcommand the first time it runs, so a test that cancels the context leaves
+// it behind for later tests. Command.Context returns the stored value without
+// defaulting, so a nil context is restored as nil.
+func restoreCommandContexts(t *testing.T) {
+	t.Helper()
+	prevRoot := rootCmd.Context()
+	prevRecover := recoverCmd.Context()
+	t.Cleanup(func() {
+		rootCmd.SetContext(prevRoot)
+		recoverCmd.SetContext(prevRecover)
+	})
+}
 
 // TestRecoverCommandHonorsCanceledContext verifies that `recover` returns the
 // context error instead of reporting that no transaction was found after a
@@ -28,8 +44,8 @@ func TestRecoverCommandHonorsCanceledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
+	restoreCommandContexts(t)
 	rootCmd.SetContext(ctx)
-	t.Cleanup(func() { rootCmd.SetContext(context.Background()) })
 
 	var err error
 	output := captureStdout(t, func() {
@@ -56,11 +72,8 @@ const recoverCrashRootEnv = "SCBAKE_RECOVER_TEST_CRASH_ROOT"
 // refuses to delete the project root.
 func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // one linear crash, dry-run, refuse, and force scenario
 	resetFlags()
-	t.Cleanup(func() {
-		resetFlags()
-		rootCmd.SetContext(context.Background())
-		recoverCmd.SetContext(context.Background())
-	})
+	t.Cleanup(resetFlags)
+	restoreCommandContexts(t)
 	// Earlier tests cancel the command context; cobra keeps it on the subcommand.
 	rootCmd.SetContext(context.Background())
 	recoverCmd.SetContext(context.Background())
@@ -85,6 +98,11 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 
 	root := filepath.Join(t.TempDir(), "demo")
 	if err := os.Mkdir(root, fileutil.DirPerms); err != nil {
+		t.Fatal(err)
+	}
+	// Project discovery walks up from the root to the first marker. TMPDIR can
+	// sit inside a git checkout, so mark the root to keep discovery here.
+	if err := os.Mkdir(filepath.Join(root, ".git"), fileutil.DirPerms); err != nil {
 		t.Fatal(err)
 	}
 	child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRecoverNewDryRunListsPostCrashFiles$") //nolint:gosec // re-runs this test binary
@@ -151,8 +169,26 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 		t.Fatalf("refused recover removed the post-crash file: %v", err)
 	}
 
-	// A symlinked root must preview the same files and name the real directory,
-	// because recovery canonicalizes the root and deletes the real one.
+	// Symlink creation needs elevated privileges on Windows.
+	if runtime.GOOS != "windows" {
+		checkRecoverThroughSymlink(t, root)
+	}
+
+	resetFlags()
+	if err := executeCLI("recover", "--force", root); err != nil {
+		t.Fatalf("recover --force error = %v", err)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("recover --force left project root %s in place: %v", root, err)
+	}
+}
+
+// checkRecoverThroughSymlink verifies that a symlinked spelling of an
+// interrupted new's root previews the same files and names the real directory,
+// because recovery canonicalizes the root and deletes the real one. It also
+// verifies that the symlinked spelling still refuses without --force.
+func checkRecoverThroughSymlink(t *testing.T, root string) {
+	t.Helper()
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(root, link); err != nil {
 		t.Fatalf("create symlink to project root: %v", err)
@@ -161,7 +197,9 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	resetFlags()
+	var dryErr error
 	linkOut := captureStdout(t, func() {
 		dryErr = executeCLI("recover", "--dry-run", link)
 	})
@@ -181,12 +219,45 @@ func TestRecoverNewDryRunListsPostCrashFiles(t *testing.T) { //nolint:cyclop // 
 	if _, err := os.Stat(filepath.Join(root, "POST_CRASH.txt")); err != nil {
 		t.Fatalf("refused recover through symlink removed the post-crash file: %v", err)
 	}
+}
 
-	resetFlags()
-	if err := executeCLI("recover", "--force", root); err != nil {
-		t.Fatalf("recover --force error = %v", err)
+// TestPrintRootRemovalStopsAtPreviewBudget verifies that the preview lists at
+// most maxPreviewFiles files and reports a lower bound when more exist.
+func TestPrintRootRemovalStopsAtPreviewBudget(t *testing.T) {
+	root := t.TempDir()
+	for i := range maxPreviewFiles + 5 {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("f%02d.txt", i)), []byte("x"), fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Errorf("recover --force left project root %s in place: %v", root, err)
+
+	var err error
+	out := captureStdout(t, func() {
+		err = printRootRemoval(context.Background(), root, transaction.PendingTransaction{Dir: "tx", PID: 1})
+	})
+	if err != nil {
+		t.Fatalf("printRootRemoval error = %v", err)
+	}
+	if listed := strings.Count(out, "\n  \""); listed != maxPreviewFiles {
+		t.Errorf("preview listed %d files, want %d: %q", listed, maxPreviewFiles, out)
+	}
+	if want := fmt.Sprintf("at least %d file(s)", maxPreviewFiles+1); !strings.Contains(out, want) {
+		t.Errorf("preview does not report %q: %q", want, out)
+	}
+}
+
+// TestPrintRootRemovalHonorsCanceledContext verifies that the preview walk
+// stops when the command context is canceled.
+func TestPrintRootRemovalHonorsCanceledContext(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := printRootRemoval(ctx, root, transaction.PendingTransaction{Dir: "tx", PID: 1})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("printRootRemoval with canceled context error = %v, want context.Canceled", err)
 	}
 }

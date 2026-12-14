@@ -64,7 +64,8 @@ graph LR
   stop the child process, run the same rollback as an in-process error, and exit
   130/143. SIGKILL and other abrupt process termination bypass deferred cleanup,
   but the next run reports the interrupted transaction instead of treating it as
-  clean; `scbake recover` rolls it back from the on-disk journal.
+  clean; `scbake recover` rolls it back from the on-disk journal. Recovering an
+  interrupted `new` also needs `--force`.
 
 - **Prioritized Execution**  
   Tasks run in a defined order using **Priority Bands** (e.g., directory creation → language setup → universal config) to ensure dependencies are met.
@@ -535,19 +536,22 @@ A crash or `SIGKILL` can leave a transaction journal under
 interrupted run back with:
 
 ```bash
-scbake recover [--discard] [<path>]
+scbake recover [--dry-run] [--discard] [--force] [<path>]
 ```
 
-| Argument    | Description                                      | Default |
-| :---------- | :----------------------------------------------- | :------ |
-| `<path>`    | Project directory inside the manifest root       | `.`     |
-| `--discard` | Delete the transaction without restoring backups | `false` |
+| Argument    | Description                                             | Default |
+| :---------- | :------------------------------------------------------ | :------ |
+| `<path>`    | Project directory inside the manifest root              | `.`     |
+| `--dry-run` | List what recovery would delete, without deleting it    | `false` |
+| `--discard` | Delete the transaction without restoring backups        | `false` |
+| `--force`   | Allow recovery to delete an interrupted `new`'s project | `false` |
 
 Recovery refuses to touch a transaction whose process is still running. Use
 `--discard` only when the backups are known to be unusable; it deletes the
-transaction directory without restoring files. An interrupted `new` is removed
-as a whole after a successful recovery, matching the command's handled-error
-cleanup.
+transaction directory without restoring files. Recovering an interrupted `new`
+deletes its whole project directory, so it refuses without `--force`. Run the
+same command with `--dry-run` to list the files that would be deleted, then
+rerun it with `--force`.
 
 
 ### Concurrent Runs and Exit 75

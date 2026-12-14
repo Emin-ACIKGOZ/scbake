@@ -4,19 +4,21 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io/fs"
 	"path/filepath"
 	"scbake/internal/filesystem/transaction"
 	"scbake/internal/manifest"
-	"scbake/internal/util/fileutil"
+	"scbake/internal/util"
 
 	"github.com/spf13/cobra"
 )
 
 var recoverDiscardFlag bool
 
-// maxPreviewFiles caps how many project files a recovery preview lists.
+// maxPreviewFiles caps how many project files a recovery preview collects and
+// lists. The preview stops walking once it has seen one file beyond this cap.
 const maxPreviewFiles = 20
 
 var recoverCmd = &cobra.Command{
@@ -71,7 +73,7 @@ deleted.`,
 					action = "discard"
 				}
 				if tx.RemovesRoot && !recoverDiscardFlag {
-					if err := printRootRemoval(rootPath, tx); err != nil {
+					if err := printRootRemoval(ctx, rootPath, tx); err != nil {
 						return err
 					}
 					continue
@@ -83,7 +85,6 @@ deleted.`,
 			}
 			return nil
 		}
-
 
 		recovered, err := transaction.RecoverContext(ctx, rootPath, recoverDiscardFlag, force)
 		if err != nil {
@@ -103,19 +104,26 @@ deleted.`,
 }
 
 // printRootRemoval previews the project root deletion that recovering a
-// transaction created by an interrupted `new` performs. It lists the project
-// files, excluding scbake's internal state directory, that would be removed.
-func printRootRemoval(rootPath string, tx transaction.PendingTransaction) error {
+// transaction created by an interrupted `new` performs. Recovery removes the
+// whole root, including scbake's state directory, so every file is counted.
+// The walk honors ctx and stops after maxPreviewFiles files, reporting a lower
+// bound when more exist.
+func printRootRemoval(ctx context.Context, rootPath string, tx transaction.PendingTransaction) error {
 	var files []string
-	err := filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	truncated := false
+	err := filepath.WalkDir(rootPath, func(path string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if walkErr != nil {
+			return walkErr
+		}
 		if d.IsDir() {
-			if path == filepath.Join(rootPath, fileutil.InternalDir) {
-				return filepath.SkipDir
-			}
 			return nil
+		}
+		if len(files) == maxPreviewFiles {
+			truncated = true
+			return fs.SkipAll
 		}
 		rel, err := filepath.Rel(rootPath, path)
 		if err != nil {
@@ -125,18 +133,18 @@ func printRootRemoval(rootPath string, tx transaction.PendingTransaction) error 
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("listing project root %q: %w", rootPath, err)
+		return fmt.Errorf("listing project root %q: %w", rootPath, util.SanitizeError(err))
 	}
 
 	fmt.Printf("Would recover transaction in %q (pid %d) by deleting project root %q and everything in it:\n", tx.Dir, tx.PID, rootPath)
-	for i, file := range files {
-		if i == maxPreviewFiles {
-			fmt.Printf("  ... and %d more\n", len(files)-maxPreviewFiles)
-			break
-		}
+	for _, file := range files {
 		fmt.Printf("  %q\n", file)
 	}
-	fmt.Printf("%d file(s) would be deleted. Rerun with --force to delete them.\n", len(files))
+	if truncated {
+		fmt.Printf("Preview stopped after %d file(s); at least %d file(s) would be deleted. Rerun the same command with --force to delete them.\n", len(files), len(files)+1)
+		return nil
+	}
+	fmt.Printf("%d file(s) would be deleted. Rerun the same command with --force to delete them.\n", len(files))
 	return nil
 }
 

@@ -106,7 +106,7 @@ type IncompleteTransactionError struct {
 
 func (e *IncompleteTransactionError) Error() string {
 	return fmt.Sprintf(
-		"incomplete transaction in %s (pid %d); run 'scbake recover' to roll it back or 'scbake recover --discard' to discard it",
+		"incomplete transaction in %s (pid %d); run 'scbake recover' to roll it back (an interrupted 'new' also needs --force) or 'scbake recover --discard' to discard it",
 		e.Dir, e.PID,
 	)
 }
@@ -592,6 +592,9 @@ func CheckPending(rootPath string) error {
 // Recover rolls back every pending transaction under root. When discard is
 // true it removes the transaction directories without restoring their backups.
 // Recovery refuses to touch a transaction whose owner process is still alive.
+// Recover never deletes the project root of an interrupted 'new': it returns an
+// error naming --force. Callers that accept that deletion use RecoverContext
+// with forceRootRemoval set to true.
 func Recover(rootPath string, discard bool) (int, error) {
 	return RecoverContext(context.Background(), rootPath, discard, false)
 }
@@ -663,11 +666,12 @@ func validatePendingTransactions(ctx context.Context, pending []PendingTransacti
 			return fmt.Errorf("transaction in %q is still running (pid %d)", p.Dir, p.PID)
 		}
 		if p.RemovesRoot && !forceRootRemoval {
-			return fmt.Errorf("recovering the interrupted 'new' in %q deletes project directory %q and every file in it; rerun the same scbake recover command with --force", p.Dir, rootPath)
+			return fmt.Errorf("recovering the interrupted 'new' in %q deletes project directory %q and every file in it; review it by running the same command with --dry-run, then rerun the same command with --force", p.Dir, rootPath)
 		}
 	}
 	return nil
 }
+
 // recoverPendingTransactions refuses live transactions, then recovers each dead
 // one while checking the context between directories. release is called before
 // the staged bootstrap root is deleted so Windows can remove the lock file.
