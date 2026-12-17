@@ -1541,6 +1541,8 @@ func DryRunVerbForNote(note string) string {
 		return "Skip"
 	case "conflict; would write artifact":
 		return "Write artifact for"
+	case "overwrites existing file":
+		return "Overwrite"
 	default:
 		return ""
 	}
@@ -1560,8 +1562,15 @@ func managedFileDryRunNote(absPath string, decision managedFileDecision) string 
 	if decision.override != nil && sameFileContent(absPath, decision.override) {
 		return "local edits preserved"
 	}
-	if sameFileContent(absPath, decision.content) {
+	pending := decision.content
+	if decision.override != nil {
+		pending = decision.override
+	}
+	if sameFileContent(absPath, pending) {
 		return "unchanged"
+	}
+	if _, err := os.Lstat(absPath); err == nil {
+		return "overwrites existing file"
 	}
 	return ""
 }
