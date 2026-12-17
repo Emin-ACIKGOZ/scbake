@@ -618,6 +618,16 @@ scbake template pull <name> [--registry <name>]
 
 Only built-in tooling template and language-pack names can be pulled (see `scbake list templates` and `scbake list langs`). A registry overrides files belonging to those names; it cannot add new template or language names. Pulls only take effect for handlers that read template files: the `git`, `svelte`, and `spring` handlers currently scaffold without overridable templates.
 
+`--dry-run` is side-effect free for the registry commands. `template registry
+add|remove --dry-run` validates the same deterministic input, duplicate/missing
+registry, and config-writability conditions as the real command (remove also
+checks cache-eviction staging), but leaves `registries.json` and the cache
+untouched, and does not create the config directory. `template pull --dry-run`
+makes no network request and writes
+no cache entry: on a cache miss it prints the template, registry, and redacted
+URL it would fetch, and on a cache hit it reports that the cached copy is up to
+date. Remote availability is not checked by a dry run.
+
 If `--registry` is omitted, all configured registries are tried in order.
 
 Only configured registries participate in resolution: a cache entry whose

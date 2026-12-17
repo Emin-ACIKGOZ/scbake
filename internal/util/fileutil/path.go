@@ -298,21 +298,41 @@ func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.F
 	return openNoFollow(safePath, flag, perm)
 }
 
+// validateWriteTarget performs the containment, non-regular, and hard-link
+// preflight shared by SafeWriteFile and ValidateWriteTarget. It returns the
+// resolved safe path without opening it.
+func validateWriteTarget(baseDir, targetPath string) (string, error) {
+	safePath, err := SafePath(baseDir, targetPath)
+	if err != nil {
+		return "", err
+	}
+
+	if err := rejectNonRegular(safePath); err != nil {
+		return "", err
+	}
+
+	if err := refuseHardlinkedTarget(safePath); err != nil {
+		return "", err
+	}
+	return safePath, nil
+}
+
+// ValidateWriteTarget runs the same containment, non-regular, and hard-link
+// checks as SafeWriteFile without opening or modifying targetPath. Read-only
+// callers such as dry-run previews use it so a planned write rejects targets
+// the real write would refuse.
+func ValidateWriteTarget(baseDir, targetPath string) error {
+	_, err := validateWriteTarget(baseDir, targetPath)
+	return err
+}
+
 // SafeWriteFile validates targetPath containment inside baseDir then writes the
 // file without following a symlinked final component. Non-regular files are
 // rejected before opening (a FIFO write would block), and a hard-linked target
 // is refused (SCB-003).
 func SafeWriteFile(baseDir, targetPath string, data []byte, perm os.FileMode) error {
-	safePath, err := SafePath(baseDir, targetPath)
+	safePath, err := validateWriteTarget(baseDir, targetPath)
 	if err != nil {
-		return err
-	}
-
-	if err := rejectNonRegular(safePath); err != nil {
-		return err
-	}
-
-	if err := refuseHardlinkedTarget(safePath); err != nil {
 		return err
 	}
 
