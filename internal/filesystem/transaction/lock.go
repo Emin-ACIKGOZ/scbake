@@ -7,25 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"runtime"
 	"scbake/internal/util"
+	"scbake/internal/util/filelock"
 	"scbake/internal/util/fileutil"
-	"syscall"
-	"time"
 )
 
 const (
-	// maxRootLockAttempts bounds the total number of acquisition attempts (the
-	// initial attempt plus path-changed retries).
+	// maxRootLockAttempts bounds the outer acquisition loop.
 	maxRootLockAttempts = 3
-	// maxRootLockOpenAttempts bounds the total number of lock-file open
-	// attempts for a transient failure while the path is stable.
-	maxRootLockOpenAttempts = 5
-	rootLockOpenBackoffStep = 2 * time.Millisecond
-	rootLockDirPerm         = os.FileMode(0o700)
+	rootLockDirPerm     = os.FileMode(0o700)
 )
 
 // ErrBusy reports that another scbake process holds the project's root lock.
@@ -35,8 +27,7 @@ var ErrBusy = errors.New("another scbake process is operating on this project; r
 // RootLock is an exclusive advisory lock on a project root, held for the whole
 // mutation critical section: manifest load through commit or rollback.
 type RootLock struct {
-	file *os.File
-	path string
+	lock *filelock.Lock
 	root string
 }
 
@@ -53,8 +44,8 @@ type RootLock struct {
 // The lock file is unlinked on release rather than kept around, preserving
 // existing cleanup behavior. A process preempted between opening and locking
 // could otherwise lock an unlinked inode while another process locks a fresh
-// one at the same path; the post-acquire SameFile check discards a handle whose
-// path no longer names it and retries.
+// one at the same path; the shared filelock package's post-acquire SameFile
+// check discards a handle whose path no longer names it and retries.
 func AcquireRootLock(root string, createRoot ...bool) (*RootLock, error) {
 	allowCreate := len(createRoot) > 0 && createRoot[0]
 	paths, err := resolveRootLockPaths(root, allowCreate)
@@ -102,74 +93,31 @@ func resolveRootLockPaths(root string, createRoot bool) (rootLockPaths, error) {
 	}, nil
 }
 
-// tryAcquireRootLock makes one acquisition attempt using the production open
-// call and OS identity.
+// tryAcquireRootLock makes one acquisition attempt through the shared
+// cooperative file lock. retry reports that .scbake was pruned or the lock path
+// was replaced, so the caller should reopen it.
 func tryAcquireRootLock(paths rootLockPaths) (*RootLock, bool, error) {
-	return tryAcquireRootLockWith(paths, acquireLockFile, runtime.GOOS)
-}
-
-// tryAcquireRootLockWith makes one acquisition attempt with the open call and
-// OS injected for retry tests. retry reports that .scbake was pruned or the
-// lock path was replaced, so the caller should reopen it. Transient
-// Darwin/APFS open failures are retried in a bounded inner loop that re-runs
-// ensureRootLockDir before each attempt.
-func tryAcquireRootLockWith(paths rootLockPaths, open func(root, path string) (*os.File, error), goos string) (lock *RootLock, retry bool, err error) {
-	var f *os.File
-	for openAttempt := 0; ; openAttempt++ {
+	prepare := func() error {
 		if err := ensureRootLockDir(paths); err != nil {
 			shouldRetry, classifiedErr := classifyRootLockDirError(paths, err)
-			return nil, shouldRetry, classifiedErr
+			if shouldRetry {
+				// Let the open see the transient ENOENT and take the lock
+				// package's path-replacement retry path.
+				return nil
+			}
+			return classifiedErr
 		}
+		return nil
+	}
 
-		f, err = open(paths.root, paths.lockPath)
-		if err != nil {
-			if errors.Is(err, ErrBusy) {
-				return nil, false, fmt.Errorf("%w: %s", ErrBusy, util.Sanitize(paths.root))
-			}
-			// The same prune race can remove the directory before the open.
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, true, nil
-			}
-			// Darwin/APFS can transiently report EINVAL from open while a
-			// concurrent release unlinks the lock or prunes .scbake. Re-run
-			// ensureRootLockDir and retry a bounded number of times before
-			// returning the last open error.
-			if openAttempt+1 < maxRootLockOpenAttempts && isRetryableRootLockOpenError(goos, err) {
-				time.Sleep(rootLockOpenBackoff(openAttempt))
-				continue
-			}
-			return nil, false, util.SanitizeError(err)
+	lock, err := filelock.TryAcquire(paths.root, paths.lockPath, fileutil.PrivateFilePerms, prepare)
+	if err != nil {
+		if errors.Is(err, filelock.ErrBusy) {
+			return nil, false, fmt.Errorf("%w: %s", ErrBusy, util.Sanitize(paths.root))
 		}
-		break
+		return nil, false, err
 	}
-
-	if lockPathMatches(f, paths.lockPath) {
-		return &RootLock{file: f, path: paths.lockPath, root: paths.root}, false, nil
-	}
-
-	// The path was unlinked or replaced between open and lock: drop the stale
-	// handle and retry from open.
-	_ = closeLockFile(f)
-	return nil, true, nil
-}
-
-// isRetryableRootLockOpenError reports whether an open error is the transient
-// EINVAL that Darwin/APFS can surface during the release unlink/prune race.
-// The classification is deliberately limited to the open operation on macOS:
-// ENOENT has its own retry path, and other errors or platforms are terminal.
-func isRetryableRootLockOpenError(goos string, err error) bool {
-	if goos != "darwin" || !errors.Is(err, syscall.EINVAL) {
-		return false
-	}
-	var pathErr *os.PathError
-	return errors.As(err, &pathErr) && pathErr.Op == "open"
-}
-
-// rootLockOpenBackoff returns a short jittered delay so concurrent processes
-// contending for the same lock do not retry in lockstep.
-func rootLockOpenBackoff(attempt int) time.Duration {
-	base := time.Duration(attempt+1) * rootLockOpenBackoffStep
-	return base + time.Duration(rand.Int64N(int64(base))) //nolint:gosec // non-security jitter for retry backoff
+	return &RootLock{lock: lock, root: paths.root}, false, nil
 }
 
 // classifyRootLockDirError maps a failed ensureRootLockDir call to a retry or a
@@ -218,26 +166,15 @@ func ensureRootLockDir(paths rootLockPaths) error {
 // allowing a third process to create and lock a new inode at the same path.
 // Release is idempotent.
 func (l *RootLock) Release() error {
-	if l == nil || l.file == nil {
+	if l == nil || l.lock == nil {
 		return nil
 	}
-	f, path := l.file, l.path
-	l.file = nil
-	err := releaseLockFile(f, path)
+	lock := l.lock
+	l.lock = nil
+	err := lock.Release()
 
 	// The state directory is shared with the journal, so this only succeeds
 	// when it is empty. Best effort: the next mutating run reuses it.
 	_ = os.Remove(filepath.Join(l.root, fileutil.InternalDir))
 	return err
-}
-
-// lockPathMatches reports whether the open handle and path still name the same
-// file. Lstat is used so a symlink leaf is never accepted as the locked file.
-func lockPathMatches(f *os.File, path string) bool {
-	locked, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	atPath, err := os.Lstat(path)
-	return err == nil && os.SameFile(locked, atPath)
 }

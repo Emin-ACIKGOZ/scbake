@@ -3,7 +3,7 @@
 
 //go:build linux || darwin
 
-package transaction
+package filelock
 
 import (
 	"errors"
@@ -14,10 +14,11 @@ import (
 	"syscall"
 )
 
-// acquireLockFile opens the lock path without following a symlinked leaf and
-// takes a non-blocking exclusive flock, retrying on EINTR.
-func acquireLockFile(root, path string) (*os.File, error) {
-	f, err := fileutil.SafeOpenFile(root, path, os.O_CREATE|os.O_RDWR, fileutil.PrivateFilePerms)
+// openLockFile opens the lock path without following a symlinked leaf or
+// writing through a hard-linked target, then takes a non-blocking exclusive
+// flock, retrying on EINTR.
+func openLockFile(baseDir, path string, perm os.FileMode) (*os.File, error) {
+	f, err := fileutil.SafeOpenFile(baseDir, path, os.O_CREATE|os.O_RDWR, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -48,8 +49,7 @@ func closeLockFile(f *os.File) error {
 }
 
 // releaseLockFile unlinks the path while still holding the lock, then unlocks
-// and closes. A path that no longer names this lock (for example after the root
-// was renamed during recovery) is left alone.
+// and closes. A path that no longer names this lock is left alone.
 func releaseLockFile(f *os.File, path string) error {
 	var removeErr error
 	if lockPathMatches(f, path) {

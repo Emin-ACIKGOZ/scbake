@@ -3,7 +3,7 @@
 
 //go:build windows
 
-package transaction
+package filelock
 
 import (
 	"errors"
@@ -31,10 +31,10 @@ var (
 	procUnlockFileEx = kernel32.NewProc("UnlockFileEx")
 )
 
-// acquireLockFile opens the lock file with share-delete so it can be removed
-// while held and so root removal is not blocked, then locks one byte at offset
-// zero without waiting.
-func acquireLockFile(_, path string) (*os.File, error) {
+// openLockFile opens the lock file with share-delete so it can be removed
+// while held and so directory removal is not blocked, then locks one byte at
+// offset zero without waiting.
+func openLockFile(_, path string, _ os.FileMode) (*os.File, error) {
 	utf16Path, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode lock path %s: %w", path, err)
@@ -115,8 +115,8 @@ func releaseLockFile(f *os.File, path string) error {
 
 // isLockBusyError maps genuine lock contention to ErrBusy. ERROR_ACCESS_DENIED
 // is excluded on purpose: it also covers ACL and permission failures, which
-// must remain ordinary errors instead of exiting 75. A delete-pending lock can
-// surface as access-denied briefly; callers see that as a wrapped failure.
+// must remain ordinary errors. A delete-pending lock can surface as
+// access-denied briefly; callers see that as a wrapped failure.
 func isLockBusyError(err error) bool {
 	return errors.Is(err, errorSharingViolation) ||
 		errors.Is(err, errorLockViolation)

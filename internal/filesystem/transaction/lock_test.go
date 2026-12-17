@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"scbake/internal/util/fileutil"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -235,199 +234,6 @@ func TestAcquireRootLock_RecreatesPrunedStateDir(t *testing.T) {
 	}
 }
 
-// TestIsRetryableRootLockOpenError verifies the transient Darwin/APFS EINVAL
-// classifier is scoped to open errors on macOS and does not retry other
-// platforms, other operations, or the separately handled ENOENT.
-func TestIsRetryableRootLockOpenError(t *testing.T) {
-	tests := []struct {
-		name string
-		goos string
-		err  error
-		want bool
-	}{
-		{
-			name: "darwin open EINVAL",
-			goos: "darwin",
-			err:  &os.PathError{Op: "open", Err: syscall.EINVAL},
-			want: true,
-		},
-		{
-			name: "darwin wrapped open EINVAL",
-			goos: "darwin",
-			err:  fmt.Errorf("open lock: %w", &os.PathError{Op: "open", Err: syscall.EINVAL}),
-			want: true,
-		},
-		{
-			name: "linux open EINVAL is terminal",
-			goos: "linux",
-			err:  &os.PathError{Op: "open", Err: syscall.EINVAL},
-			want: false,
-		},
-		{
-			name: "windows open EINVAL is terminal",
-			goos: "windows",
-			err:  &os.PathError{Op: "open", Err: syscall.EINVAL},
-			want: false,
-		},
-		{
-			name: "darwin ENOENT keeps its own retry path",
-			goos: "darwin",
-			err:  &os.PathError{Op: "open", Err: syscall.ENOENT},
-			want: false,
-		},
-		{
-			name: "darwin non-open EINVAL is terminal",
-			goos: "darwin",
-			err:  &os.PathError{Op: "stat", Err: syscall.EINVAL},
-			want: false,
-		},
-		{
-			name: "darwin bare EINVAL is terminal",
-			goos: "darwin",
-			err:  syscall.EINVAL,
-			want: false,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isRetryableRootLockOpenError(tt.goos, tt.err); got != tt.want {
-				t.Errorf("isRetryableRootLockOpenError(%q, %v) = %v, want %v", tt.goos, tt.err, got, tt.want)
-			}
-		})
-	}
-}
-
-func newRootLockRetryPaths(t *testing.T) rootLockPaths {
-	t.Helper()
-	paths, err := resolveRootLockPaths(t.TempDir(), false)
-	if err != nil {
-		t.Fatalf("resolveRootLockPaths() failed: %v", err)
-	}
-	return paths
-}
-
-// TestTryAcquireRootLock_RetriesTransientDarwinEINVAL verifies a transient
-// Darwin open EINVAL is retried and the next successful open is returned.
-func TestTryAcquireRootLock_RetriesTransientDarwinEINVAL(t *testing.T) {
-	paths := newRootLockRetryPaths(t)
-	attempts := 0
-	open := func(root, path string) (*os.File, error) {
-		attempts++
-		if attempts < 3 {
-			return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EINVAL}
-		}
-		return acquireLockFile(root, path)
-	}
-
-	lock, retry, err := tryAcquireRootLockWith(paths, open, "darwin")
-	if err != nil {
-		t.Fatalf("tryAcquireRootLockWith() failed after transient EINVAL: %v", err)
-	}
-	if retry || lock == nil {
-		t.Fatalf("tryAcquireRootLockWith() = (%v, %v), want a held lock", lock, retry)
-	}
-	defer func() { _ = lock.Release() }()
-	if attempts != 3 {
-		t.Errorf("open attempts = %d, want 3", attempts)
-	}
-}
-
-// TestTryAcquireRootLock_RecreatesStateDirAfterOpenEINVAL verifies every retry
-// re-runs ensureRootLockDir before opening the lock again.
-func TestTryAcquireRootLock_RecreatesStateDirAfterOpenEINVAL(t *testing.T) {
-	paths := newRootLockRetryPaths(t)
-	attempts := 0
-	open := func(root, path string) (*os.File, error) {
-		attempts++
-		if attempts == 1 {
-			if err := os.RemoveAll(paths.stateDir); err != nil {
-				t.Fatalf("removing state dir: %v", err)
-			}
-			return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EINVAL}
-		}
-		return acquireLockFile(root, path)
-	}
-
-	lock, retry, err := tryAcquireRootLockWith(paths, open, "darwin")
-	if err != nil {
-		t.Fatalf("tryAcquireRootLockWith() failed after recreating state dir: %v", err)
-	}
-	if retry || lock == nil {
-		t.Fatalf("tryAcquireRootLockWith() = (%v, %v), want a held lock", lock, retry)
-	}
-	defer func() { _ = lock.Release() }()
-	if attempts != 2 {
-		t.Errorf("open attempts = %d, want 2", attempts)
-	}
-	if _, err := os.Stat(paths.stateDir); err != nil {
-		t.Errorf("state directory was not recreated before retry: %v", err)
-	}
-}
-
-// TestTryAcquireRootLock_DarwinEINVALExhaustsAttempts verifies persistent
-// Darwin EINVAL is retried exactly up to the bound and the last error returns.
-func TestTryAcquireRootLock_DarwinEINVALExhaustsAttempts(t *testing.T) {
-	paths := newRootLockRetryPaths(t)
-	attempts := 0
-	open := func(_, _ string) (*os.File, error) {
-		attempts++
-		return nil, &os.PathError{
-			Op:   "open",
-			Path: fmt.Sprintf("attempt-%d", attempts),
-			Err:  syscall.EINVAL,
-		}
-	}
-
-	lock, retry, err := tryAcquireRootLockWith(paths, open, "darwin")
-	if lock != nil {
-		_ = lock.Release()
-		t.Fatal("tryAcquireRootLockWith() returned a lock after persistent EINVAL")
-	}
-	if retry {
-		t.Fatal("tryAcquireRootLockWith() asked for a path retry after persistent EINVAL")
-	}
-	if !errors.Is(err, syscall.EINVAL) {
-		t.Fatalf("tryAcquireRootLockWith() error = %v, want EINVAL", err)
-	}
-	if attempts != maxRootLockOpenAttempts {
-		t.Errorf("open attempts = %d, want %d", attempts, maxRootLockOpenAttempts)
-	}
-	var pathErr *os.PathError
-	if !errors.As(err, &pathErr) {
-		t.Fatalf("tryAcquireRootLockWith() error = %v, want *os.PathError", err)
-	}
-	wantLast := fmt.Sprintf("attempt-%d", maxRootLockOpenAttempts)
-	if pathErr.Path != wantLast {
-		t.Errorf("returned error is from %q, want the last attempt %q", pathErr.Path, wantLast)
-	}
-}
-
-// TestTryAcquireRootLock_NonDarwinEINVALNotRetried verifies EINVAL remains
-// terminal on platforms where the APFS race does not apply.
-func TestTryAcquireRootLock_NonDarwinEINVALNotRetried(t *testing.T) {
-	paths := newRootLockRetryPaths(t)
-	attempts := 0
-	open := func(_, path string) (*os.File, error) {
-		attempts++
-		return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EINVAL}
-	}
-
-	lock, retry, err := tryAcquireRootLockWith(paths, open, "linux")
-	if lock != nil {
-		_ = lock.Release()
-		t.Fatal("tryAcquireRootLockWith() returned a lock for non-Darwin EINVAL")
-	}
-	if retry {
-		t.Fatal("tryAcquireRootLockWith() retried non-Darwin EINVAL")
-	}
-	if !errors.Is(err, syscall.EINVAL) {
-		t.Fatalf("tryAcquireRootLockWith() error = %v, want EINVAL", err)
-	}
-	if attempts != 1 {
-		t.Errorf("open attempts = %d, want 1", attempts)
-	}
-}
-
 // TestRootLock_ReleaseKeepsNonEmptyState verifies release never deletes state
 // that does not belong to the lock (the journal shares .scbake).
 func TestRootLock_ReleaseKeepsNonEmptyState(t *testing.T) {
@@ -536,27 +342,21 @@ func TestAcquireRootLock_RevalidatesReplacedPath(t *testing.T) {
 	lock := acquireForTest(t, root)
 	defer func() { _ = lock.Release() }()
 
-	if !lockPathMatches(lock.file, lock.path) {
-		t.Fatal("freshly acquired lock does not match its path")
-	}
-
-	oldPath := lock.path + ".old"
-	if err := os.Rename(lock.path, oldPath); err != nil {
+	lockPath := filepath.Join(root, fileutil.InternalDir, fileutil.LockFileName)
+	oldPath := lockPath + ".old"
+	if err := os.Rename(lockPath, oldPath); err != nil {
 		t.Fatalf("freeing the old lock name: %v", err)
 	}
 	t.Cleanup(func() { _ = os.Remove(oldPath) })
 	replacement := []byte("replacement-lock")
-	if err := os.WriteFile(lock.path, replacement, fileutil.PrivateFilePerms); err != nil {
+	if err := os.WriteFile(lockPath, replacement, fileutil.PrivateFilePerms); err != nil {
 		t.Fatalf("creating the replacement lock: %v", err)
-	}
-	if lockPathMatches(lock.file, lock.path) {
-		t.Fatal("a replaced lock path still matched the old handle")
 	}
 
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release() failed: %v", err)
 	}
-	content, err := os.ReadFile(lock.path)
+	content, err := os.ReadFile(lockPath)
 	if err != nil {
 		t.Fatalf("Release removed the replacement lock file: %v", err)
 	}
@@ -570,7 +370,7 @@ func TestAcquireRootLock_RevalidatesReplacedPath(t *testing.T) {
 	if err := next.Release(); err != nil {
 		t.Fatalf("Release() of replacement failed: %v", err)
 	}
-	assertNotExist(t, lock.path)
+	assertNotExist(t, lockPath)
 }
 
 // TestAcquireRootLock_SymlinkedRootContends verifies canonicalization: a
