@@ -342,3 +342,36 @@ func TestSafeWriteFile_HardlinkedTargetRejected(t *testing.T) {
 		t.Errorf("hard-link victim was modified: %q", got)
 	}
 }
+
+// TestValidateWriteTarget_RejectsSymlinkLeaf verifies the cross-platform write
+// preflight rejects a symlinked leaf directly, even where O_NOFOLLOW is not
+// available. The test skips only when the platform refuses symlink creation.
+func TestValidateWriteTarget_RejectsSymlinkLeaf(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real.txt")
+	if err := os.WriteFile(target, []byte("data"), FilePerms); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(root, "link.txt")); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+
+	if err := ValidateWriteTarget(root, "link.txt"); err == nil {
+		t.Error("ValidateWriteTarget accepted a symlinked leaf")
+	}
+	if err := SafeWriteFile(root, "link.txt", []byte("pwned"), FilePerms); err == nil {
+		t.Error("SafeWriteFile wrote through a symlinked leaf")
+	}
+	if f, err := SafeOpenFile(root, "link.txt", os.O_WRONLY, FilePerms); err == nil {
+		_ = f.Close()
+		t.Error("SafeOpenFile write intent accepted a symlinked leaf")
+	}
+
+	got, err := os.ReadFile(target) //nolint:gosec // test temp path
+	if err != nil {
+		t.Fatalf("read target: %v", err)
+	}
+	if string(got) != "data" {
+		t.Errorf("symlink target was modified: %q", got)
+	}
+}

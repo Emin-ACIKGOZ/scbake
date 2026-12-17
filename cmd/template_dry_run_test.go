@@ -249,3 +249,136 @@ func TestTemplateRegistryDryRunRejectsUnwritableState(t *testing.T) { //nolint:c
 		})
 	}
 }
+
+// TestTemplateRegistryDryRunRejectsDanglingConfigSymlink is a regression for
+// the dangling-symlink gap: os.Stat reports a dangling symlink like a missing
+// path, but MkdirAll fails on it, so the dry-run config preflight must reject it
+// exactly like the real command.
+func TestTemplateRegistryDryRunRejectsDanglingConfigSymlink(t *testing.T) {
+	cases := []struct {
+		name   string
+		linkAt func(configPath string) string
+	}{
+		{
+			name: "config directory",
+			linkAt: func(configPath string) string {
+				return filepath.Dir(configPath)
+			},
+		},
+		{
+			name: "config root",
+			linkAt: func(configPath string) string {
+				return filepath.Dir(filepath.Dir(configPath))
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetFlags()
+			t.Cleanup(resetFlags)
+			isolateXDGDirs(t)
+
+			configPath := registryConfigPath(t)
+			link := tc.linkAt(configPath)
+			if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
+				t.Fatalf("creating symlink parent: %v", err)
+			}
+			target := filepath.Join(t.TempDir(), "missing-target")
+			if err := os.Symlink(target, link); err != nil {
+				t.Skipf("symlink creation unavailable: %v", err)
+			}
+
+			args := []string{"template", "registry", "add", "beta", "https://example.com/x"}
+			dryArgs := append(append([]string{}, args...), "--dry-run")
+			var dryErr error
+			captureStdout(t, func() { dryErr = executeCLI(dryArgs...) })
+			if dryErr == nil {
+				t.Fatal("dry run accepted a dangling config-dir symlink")
+			}
+
+			resetFlags()
+			var realErr error
+			captureStdout(t, func() { realErr = executeCLI(args...) })
+			if realErr == nil {
+				t.Fatal("real command accepted a dangling config-dir symlink")
+			}
+			if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+				t.Errorf("config path exists after failed commands (stat err: %v)", err)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Errorf("symlink target was created (stat err: %v)", err)
+			}
+		})
+	}
+}
+
+// TestTemplateRegistrySymlinkConfigDryRunMatchesReal is a platform test for
+// symlinked config leaves: real save and dry-run validation reject the symlink
+// even where the platform lacks O_NOFOLLOW.
+func TestTemplateRegistrySymlinkConfigDryRunMatchesReal(t *testing.T) { //nolint:cyclop // operation table with parity assertions
+	operations := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "add",
+			args: []string{"template", "registry", "add", "beta", "https://example.com/x"},
+		},
+		{
+			name: "remove",
+			args: []string{"template", "registry", "remove", "acme"},
+		},
+	}
+
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			resetFlags()
+			t.Cleanup(resetFlags)
+			isolateXDGDirs(t)
+
+			configPath := registryConfigPath(t)
+			configDir := filepath.Dir(configPath)
+			realPath := filepath.Join(configDir, "real.json")
+			before := seedRegistryConfig(t, realPath, "acme")
+			if err := os.Symlink(realPath, configPath); err != nil {
+				t.Skipf("symlink creation unavailable: %v", err)
+			}
+
+			dryArgs := append(append([]string{}, op.args...), "--dry-run")
+			var dryErr error
+			captureStdout(t, func() { dryErr = executeCLI(dryArgs...) })
+			if dryErr == nil {
+				t.Fatal("dry run accepted a symlinked config file")
+			}
+			if !strings.Contains(dryErr.Error(), "symbolic link") {
+				t.Errorf("dry-run error = %q, want it to reject the symlink", dryErr)
+			}
+
+			resetFlags()
+			var realErr error
+			captureStdout(t, func() { realErr = executeCLI(op.args...) })
+			if realErr == nil {
+				t.Fatal("real command accepted a symlinked config file")
+			}
+			if !strings.Contains(realErr.Error(), "symbolic link") {
+				t.Errorf("real-run error = %q, want it to reject the symlink", realErr)
+			}
+
+			after, err := os.ReadFile(realPath) //nolint:gosec // test-controlled config path
+			if err != nil {
+				t.Fatalf("reading symlink target: %v", err)
+			}
+			if len(after) == 0 || string(after) != string(before) {
+				t.Errorf("symlink target changed:\nbefore=%s\nafter=%s", before, after)
+			}
+			info, err := os.Lstat(configPath)
+			if err != nil {
+				t.Fatalf("lstat config symlink: %v", err)
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				t.Error("config symlink was replaced")
+			}
+		})
+	}
+}

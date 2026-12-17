@@ -78,26 +78,37 @@ func validateConfigDir(dir string) (bool, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
+	return false, checkDirCreatable(dir)
+}
 
-	ancestor := dir
-	for {
-		parent := filepath.Dir(ancestor)
-		if parent == ancestor {
-			return false, fmt.Errorf("no existing parent directory for %s", dir)
+// checkDirCreatable walks from dir toward the filesystem root to find the
+// nearest existing ancestor and ensures the missing tail can be created. Each
+// component is checked with Lstat first so a dangling symlink, which os.Stat
+// reports as fs.ErrNotExist exactly like a missing path, is rejected the way
+// MkdirAll rejects it.
+func checkDirCreatable(dir string) error {
+	for current := dir; ; {
+		parent := filepath.Dir(current)
+		if parent == current {
+			return fmt.Errorf("no existing parent directory for %s", dir)
 		}
-		ancestor = parent
-		info, statErr := os.Stat(ancestor)
-		if statErr == nil {
+		info, err := os.Lstat(current)
+		switch {
+		case err == nil:
+			if info.Mode()&os.ModeSymlink != 0 {
+				info, err = os.Stat(current)
+				if err != nil {
+					return fmt.Errorf("%s is a symbolic link that does not resolve to a directory: %w", current, err)
+				}
+			}
 			if !info.IsDir() {
-				return false, fmt.Errorf("%s is not a directory", ancestor)
+				return fmt.Errorf("%s is not a directory", current)
 			}
-			if err := checkDirWritable(ancestor); err != nil {
-				return false, err
-			}
-			return false, nil
-		}
-		if !errors.Is(statErr, fs.ErrNotExist) {
-			return false, statErr
+			return checkDirWritable(current)
+		case errors.Is(err, fs.ErrNotExist):
+			current = parent
+		default:
+			return err
 		}
 	}
 }
@@ -106,12 +117,9 @@ func validateConfigDir(dir string) (bool, error) {
 // and permission preflight. An existing config file must be a regular writable
 // file that is safe to write; a missing one needs a writable config directory.
 func (m *Manager) validateConfigFile(dir string, dirExists bool) error {
-	info, err := os.Lstat(m.configPath)
+	_, err := os.Lstat(m.configPath)
 	switch {
 	case err == nil:
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write %s: path is a symbolic link", m.configPath)
-		}
 		if err := fileutil.ValidateWriteTarget(dir, filepath.Base(m.configPath)); err != nil {
 			return err
 		}

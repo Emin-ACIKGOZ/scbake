@@ -188,7 +188,7 @@ func refuseHardlinkedTarget(path string) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil // openNoFollow rejects symlinks.
+		return nil // rejectSymlinkLeaf rejects write leaves before this check.
 	}
 	if nlink, ok := hardlinkCount(info); ok && nlink > 1 {
 		return fmt.Errorf(
@@ -201,8 +201,9 @@ func refuseHardlinkedTarget(path string) error {
 
 // rejectNonRegular fails when path exists and is neither a regular file nor a
 // symlink. A missing path is allowed: callers may be about to create it. A
-// symlinked leaf is also allowed here because openNoFollow rejects it, keeping
-// the existing symlink diagnostics.
+// symlinked leaf is also allowed here because the write preflight rejects it
+// explicitly and reads rely on openNoFollow where supported, keeping the
+// existing symlink diagnostics.
 //
 // Opening a FIFO blocks until a peer appears, so a managed path (or a backup
 // source, base shadow, or lock/journal path) replaced by a FIFO would otherwise
@@ -222,6 +223,23 @@ func rejectNonRegular(path string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return &nonRegularError{path: path}
+	}
+	return nil
+}
+
+// rejectSymlinkLeaf refuses to write through a symlinked final component.
+// Write preflights use it on every platform so a platform without O_NOFOLLOW
+// cannot silently follow the leaf the way its native open would.
+func rejectSymlinkLeaf(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write %q: path is a symbolic link", path)
 	}
 	return nil
 }
@@ -278,7 +296,8 @@ func SafeReadFile(baseDir, targetPath string) ([]byte, error) {
 // SafeOpenFile validates targetPath containment inside baseDir then opens the
 // file without following a symlinked final component. Non-regular files are
 // rejected before opening, so a read or write never blocks on a FIFO. Writes
-// additionally refuse a hard-linked target (SCB-003).
+// additionally refuse a symlinked leaf on every platform and a hard-linked
+// target (SCB-003).
 func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.File, error) {
 	safePath, err := SafePath(baseDir, targetPath)
 	if err != nil {
@@ -290,6 +309,9 @@ func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.F
 	}
 
 	if writeIntent(flag) {
+		if err := rejectSymlinkLeaf(safePath); err != nil {
+			return nil, err
+		}
 		if err := refuseHardlinkedTarget(safePath); err != nil {
 			return nil, err
 		}
@@ -298,9 +320,9 @@ func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.F
 	return openNoFollow(safePath, flag, perm)
 }
 
-// validateWriteTarget performs the containment, non-regular, and hard-link
-// preflight shared by SafeWriteFile and ValidateWriteTarget. It returns the
-// resolved safe path without opening it.
+// validateWriteTarget performs the containment, non-regular, symlink-leaf, and
+// hard-link preflight shared by SafeWriteFile and ValidateWriteTarget. It
+// returns the resolved safe path without opening it.
 func validateWriteTarget(baseDir, targetPath string) (string, error) {
 	safePath, err := SafePath(baseDir, targetPath)
 	if err != nil {
@@ -311,16 +333,20 @@ func validateWriteTarget(baseDir, targetPath string) (string, error) {
 		return "", err
 	}
 
+	if err := rejectSymlinkLeaf(safePath); err != nil {
+		return "", err
+	}
+
 	if err := refuseHardlinkedTarget(safePath); err != nil {
 		return "", err
 	}
 	return safePath, nil
 }
 
-// ValidateWriteTarget runs the same containment, non-regular, and hard-link
-// checks as SafeWriteFile without opening or modifying targetPath. Read-only
-// callers such as dry-run previews use it so a planned write rejects targets
-// the real write would refuse.
+// ValidateWriteTarget runs the same containment, non-regular, symlink-leaf,
+// and hard-link checks as SafeWriteFile without opening or modifying
+// targetPath. Read-only callers such as dry-run previews use it so a planned
+// write rejects targets the real write would refuse on every platform.
 func ValidateWriteTarget(baseDir, targetPath string) error {
 	_, err := validateWriteTarget(baseDir, targetPath)
 	return err

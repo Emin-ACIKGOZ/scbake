@@ -30,9 +30,9 @@ var registryCmd = &cobra.Command{
 	Short: "Manage template registries",
 	Long: `Manage template registries.
 With --dry-run, add and remove validate the same input, duplicate/missing
-registry, and config-writability conditions as the real command (remove also
-checks cache-eviction staging), without writing registries.json or touching
-the cache.`,
+registry, and config-path safety and writability conditions as the real command
+(remove also checks cache-eviction staging), without writing registries.json or
+touching the cache.`,
 	RunE: helpOnNoArgs,
 }
 
