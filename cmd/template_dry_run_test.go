@@ -4,7 +4,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -303,6 +305,11 @@ func TestTemplateRegistryDryRunRejectsDanglingConfigSymlink(t *testing.T) {
 			if realErr == nil {
 				t.Fatal("real command accepted a dangling config-dir symlink")
 			}
+			for label, err := range map[string]error{"dry run": dryErr, "real run": realErr} {
+				if !errors.Is(err, fs.ErrExist) {
+					t.Errorf("%s error = %v, want fs.ErrExist like MkdirAll", label, err)
+				}
+			}
 			if _, err := os.Stat(configPath); !os.IsNotExist(err) {
 				t.Errorf("config path exists after failed commands (stat err: %v)", err)
 			}
@@ -380,5 +387,51 @@ func TestTemplateRegistrySymlinkConfigDryRunMatchesReal(t *testing.T) { //nolint
 				t.Error("config symlink was replaced")
 			}
 		})
+	}
+}
+
+// TestTemplateRegistryDryRunRelativeConfigPathMatchesReal is a regression for
+// the nearest-existing-ancestor walk: a relative config path whose nearest
+// existing ancestor is "." must succeed in both dry-run and real execution.
+func TestTemplateRegistryDryRunRelativeConfigPathMatchesReal(t *testing.T) {
+	resetFlags()
+	t.Cleanup(resetFlags)
+
+	parent := t.TempDir()
+	t.Chdir(parent)
+	t.Setenv("HOME", "relhome")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("AppData", "relappdata")
+	t.Setenv("LocalAppData", "rellocalappdata")
+
+	configPath := registryConfigPath(t)
+	if filepath.IsAbs(configPath) {
+		t.Fatalf("config path %q is absolute, want a relative path for this regression", configPath)
+	}
+	args := []string{"template", "registry", "add", "beta", "https://example.com/x"}
+
+	dryArgs := append(append([]string{}, args...), "--dry-run")
+	var dryErr error
+	captureStdout(t, func() { dryErr = executeCLI(dryArgs...) })
+	if dryErr != nil {
+		t.Fatalf("relative-path dry run = %v, want nil", dryErr)
+	}
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Errorf("dry run created %s (stat err: %v)", configPath, err)
+	}
+
+	resetFlags()
+	var realErr error
+	captureStdout(t, func() { realErr = executeCLI(args...) })
+	if realErr != nil {
+		t.Fatalf("relative-path real run = %v, want nil", realErr)
+	}
+	seeded, err := os.ReadFile(configPath) //nolint:gosec // test-controlled relative config path
+	if err != nil {
+		t.Fatalf("reading config created by real run: %v", err)
+	}
+	if len(seeded) == 0 {
+		t.Fatal("real run created an empty registry config")
 	}
 }

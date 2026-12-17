@@ -88,29 +88,48 @@ func validateConfigDir(dir string) (bool, error) {
 // MkdirAll rejects it.
 func checkDirCreatable(dir string) error {
 	for current := dir; ; {
+		exists, err := checkDirComponent(current)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
 		parent := filepath.Dir(current)
 		if parent == current {
 			return fmt.Errorf("no existing parent directory for %s", dir)
 		}
-		info, err := os.Lstat(current)
-		switch {
-		case err == nil:
-			if info.Mode()&os.ModeSymlink != 0 {
-				info, err = os.Stat(current)
-				if err != nil {
-					return fmt.Errorf("%s is a symbolic link that does not resolve to a directory: %w", current, err)
-				}
+		current = parent
+	}
+}
+
+// checkDirComponent checks one path component while walking toward the root. It
+// reports whether the component exists as a writable directory, returns false
+// for a missing component, and rejects non-directories or dangling symlinks.
+func checkDirComponent(current string) (bool, error) {
+	info, err := os.Lstat(current)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(current)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return false, fmt.Errorf("%s is a dangling symbolic link: %w", current, fs.ErrExist)
 			}
-			if !info.IsDir() {
-				return fmt.Errorf("%s is not a directory", current)
-			}
-			return checkDirWritable(current)
-		case errors.Is(err, fs.ErrNotExist):
-			current = parent
-		default:
-			return err
+			return false, fmt.Errorf("%s is a symbolic link that does not resolve to a directory: %w", current, err)
 		}
 	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("%s is not a directory", current)
+	}
+	if err := checkDirWritable(current); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // validateConfigFile checks whether the real config write would pass its path
