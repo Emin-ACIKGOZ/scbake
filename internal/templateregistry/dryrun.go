@@ -144,7 +144,7 @@ func (m *Manager) validateConfigFile(dir string, dirExists bool) error {
 		}
 		// Opening without O_TRUNC checks write permission without changing
 		// the file's bytes or size.
-		f, openErr := os.OpenFile(m.configPath, os.O_WRONLY, 0) //nolint:gosec // path validated by ValidateWriteTarget
+		f, openErr := os.OpenFile(m.configPath, os.O_WRONLY, 0)
 		if openErr != nil {
 			return openErr
 		}

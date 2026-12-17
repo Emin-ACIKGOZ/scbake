@@ -38,7 +38,7 @@ func TestApplyDryRunPreviewsOverwriteForModifiedFile(t *testing.T) { //nolint:cy
 		t.Fatal("seeded .editorconfig is empty")
 	}
 	modified := append(append([]byte{}, original...), []byte("\n# local edit\n")...)
-	if err := os.WriteFile(target, modified, fileutil.FilePerms); err != nil {
+	if err := os.WriteFile(target, modified, fileutil.FilePerms); err != nil { //nolint:gosec // test-controlled fixture path under t.TempDir()
 		t.Fatalf("modifying .editorconfig: %v", err)
 	}
 

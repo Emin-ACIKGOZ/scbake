@@ -160,11 +160,11 @@ func TestTemplateRegistryDryRunRejectsUnwritableState(t *testing.T) { //nolint:c
 			args: []string{"template", "registry", "add", "beta", "https://example.com/x"},
 			setup: func(t *testing.T, configPath string) {
 				seedRegistryConfig(t, configPath, "acme")
-				if err := os.Chmod(configPath, 0o400); err != nil { //nolint:gosec // test fixture: deliberately read-only config
+				if err := os.Chmod(configPath, 0o400); err != nil {
 					t.Fatalf("chmod read-only config: %v", err)
 				}
 				t.Cleanup(func() {
-					_ = os.Chmod(configPath, fileutil.PrivateFilePerms) //nolint:gosec // restore permissions for cleanup
+					_ = os.Chmod(configPath, fileutil.PrivateFilePerms)
 				})
 			},
 			wantText: "writing registry config",
@@ -174,11 +174,11 @@ func TestTemplateRegistryDryRunRejectsUnwritableState(t *testing.T) { //nolint:c
 			args: []string{"template", "registry", "remove", "acme"},
 			setup: func(t *testing.T, configPath string) {
 				seedRegistryConfig(t, configPath, "acme")
-				if err := os.Chmod(configPath, 0o400); err != nil { //nolint:gosec // test fixture: deliberately read-only config
+				if err := os.Chmod(configPath, 0o400); err != nil {
 					t.Fatalf("chmod read-only config: %v", err)
 				}
 				t.Cleanup(func() {
-					_ = os.Chmod(configPath, fileutil.PrivateFilePerms) //nolint:gosec // restore permissions for cleanup
+					_ = os.Chmod(configPath, fileutil.PrivateFilePerms)
 				})
 			},
 			wantText: "writing registry config",
