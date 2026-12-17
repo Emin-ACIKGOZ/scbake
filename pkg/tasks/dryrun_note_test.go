@@ -13,7 +13,8 @@ import (
 
 // TestManagedFileDryRunNote pins the note vocabulary for every non-plain
 // reconciliation outcome. The executor appends the note only when it is
-// non-empty, so an ordinary write must stay empty.
+// non-empty: an ordinary create stays empty, while an existing-file overwrite
+// records its own note.
 func TestManagedFileDryRunNote(t *testing.T) {
 	absPath := filepath.Join(t.TempDir(), "file.txt")
 	if err := os.WriteFile(absPath, []byte("existing"), fileutil.FilePerms); err != nil {
@@ -79,8 +80,8 @@ func TestManagedFileDryRunNote(t *testing.T) {
 }
 
 // TestDryRunVerbForNote pins the verb vocabulary: a no-op reconciliation skips,
-// a diverted write names its artifact, and an ordinary write keeps its original
-// leading verb.
+// a diverted write names its artifact, an ordinary create keeps its original
+// leading verb, and an overwrite maps to Overwrite.
 func TestDryRunVerbForNote(t *testing.T) {
 	tests := []struct {
 		note string
@@ -103,7 +104,7 @@ func TestDryRunVerbForNote(t *testing.T) {
 
 // TestCreateTemplateTask_ValidateRecordsDryRunNote verifies that Validate wires
 // the shared reconciliation decision into the annotation: a preserved merge and
-// an ordinary create must be distinguishable, and an ordinary write stays
+// an ordinary create must be distinguishable, and the ordinary create stays
 // unannotated.
 func TestCreateTemplateTask_ValidateRecordsDryRunNote(t *testing.T) {
 	tmpDir := t.TempDir()

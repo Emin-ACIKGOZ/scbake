@@ -87,9 +87,11 @@ type LicenseTask struct {
 	TaskPrio int
 
 	// dryRunNote is the read-only reconciliation note recorded by Validate and
-	// surfaced through DryRunNote. It stays empty for an ordinary write and
-	// names the update skip path's only real effect: "base repair only" when the
-	// pristine base shadow needs backfilling, or "no change" when it is clean.
+	// surfaced through DryRunNote. It stays empty for an ordinary create and
+	// records the reconciliation outcome otherwise: "overwrites existing file"
+	// for an overwrite, or the update skip path's real effect, "base repair
+	// only" when the pristine base shadow needs backfilling and "no change" when
+	// it is clean.
 	dryRunNote string
 }
 
