@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"scbake/internal/util"
+	"scbake/internal/util/fileutil"
 	"strings"
 	"sync"
 	"time"
@@ -308,8 +310,8 @@ func (m *Manager) save() error {
 	if err != nil {
 		return fmt.Errorf("marshaling registry config: %w", err)
 	}
-	if err := os.WriteFile(m.configPath, data, configFilePerm); err != nil {
-		return fmt.Errorf("writing registry config: %w", err)
+	if err := fileutil.SafeWriteFile(dir, filepath.Base(m.configPath), data, configFilePerm); err != nil {
+		return fmt.Errorf("writing registry config: %w", util.SanitizeError(err))
 	}
 	// Best effort: record the registry insertion order next to the cache for
 	// older binaries that predate config-derived membership and still read it.
@@ -367,15 +369,43 @@ func readRegistryOrder(cacheDir string) []string {
 	return o.Registries
 }
 
+// validateAddFields checks the arguments shared by Add and ValidateAdd.
+func validateAddFields(name, subdirectory string) error {
+	if err := ValidateName(name); err != nil {
+		return fmt.Errorf("invalid registry name: %w", err)
+	}
+	return validateSubdirectory(subdirectory)
+}
+
+// ensureAddAvailable reports whether name is not already configured. The caller
+// must hold m.mu.
+func (m *Manager) ensureAddAvailable(name string) error {
+	for _, r := range m.config.Registries {
+		if r.Name == name {
+			return fmt.Errorf("registry %q already exists", name)
+		}
+	}
+	return nil
+}
+
+// findRegistryIndex returns the first configured index for name. The resolver
+// gives the earliest match precedence, so mutations and lookups share it. The
+// caller must hold m.mu.
+func (m *Manager) findRegistryIndex(name string) (int, bool) {
+	for i, r := range m.config.Registries {
+		if r.Name == name {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
 // Add registers a new registry with optional token, version, and subdirectory.
 func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if err := ValidateName(name); err != nil {
-		return fmt.Errorf("invalid registry name: %w", err)
-	}
-	if err := validateSubdirectory(subdirectory); err != nil {
+	if err := validateAddFields(name, subdirectory); err != nil {
 		return err
 	}
 
@@ -385,10 +415,8 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 	// mutating the cache.
 	m.sweepEvictedCaches(time.Now())
 
-	for _, r := range m.config.Registries {
-		if r.Name == name {
-			return fmt.Errorf("registry %q already exists", name)
-		}
+	if err := m.ensureAddAvailable(name); err != nil {
+		return err
 	}
 
 	m.config.Registries = append(m.config.Registries, Registry{
@@ -457,14 +485,8 @@ func (m *Manager) Remove(name string) error {
 	// failure this deletes the old staged tree before the not-found check.
 	m.sweepEvictedCaches(time.Now())
 
-	idx := -1
-	for i, r := range m.config.Registries {
-		if r.Name == name {
-			idx = i
-			break
-		}
-	}
-	if idx == -1 {
+	idx, ok := m.findRegistryIndex(name)
+	if !ok {
 		return fmt.Errorf("registry %q not found", name)
 	}
 

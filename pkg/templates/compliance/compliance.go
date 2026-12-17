@@ -87,9 +87,11 @@ type LicenseTask struct {
 	TaskPrio int
 
 	// dryRunNote is the read-only reconciliation note recorded by Validate and
-	// surfaced through DryRunNote. It stays empty for an ordinary write and
-	// names the update skip path's only real effect: "base repair only" when the
-	// pristine base shadow needs backfilling, or "no change" when it is clean.
+	// surfaced through DryRunNote. It stays empty for an ordinary create and
+	// records the reconciliation outcome otherwise: "overwrites existing file"
+	// for an overwrite, or the update skip path's real effect, "base repair
+	// only" when the pristine base shadow needs backfilling and "no change" when
+	// it is clean.
 	dryRunNote string
 }
 
@@ -155,13 +157,15 @@ func licenseRender(tc types.TaskContext) (text string, skip bool, err error) {
 }
 
 // DryRunNote implements types.DryRunAnnotator. It is empty for an ordinary
-// license write and annotates the update skip path as a base repair or no-op.
+// license create; an existing differing LICENSE records "overwrites existing
+// file" via PlanManagedFile, and the update skip path annotates a base repair or
+// no-op.
 func (t *LicenseTask) DryRunNote() string { return t.dryRunNote }
 
 // DryRunVerb implements types.DryRunVerbProvider so the preview says "Skip"
 // instead of "Generate" when the reconciliation is a no-op, a base-only repair,
-// or preserves local edits, and names the artifact when a conflict diverts the
-// write.
+// or preserves local edits; an existing-file overwrite says "Overwrite", and a
+// conflict that diverts the write names the artifact.
 func (t *LicenseTask) DryRunVerb() string { return tasks.DryRunVerbForNote(t.dryRunNote) }
 
 // Validate checks compliance metadata, license resolution, and the managed-file

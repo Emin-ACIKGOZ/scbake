@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"scbake/internal/templateregistry"
+	"scbake/internal/util"
 	"scbake/pkg/lang"
 	"scbake/pkg/templates"
 
@@ -27,7 +28,12 @@ the embedded templates and --template-dir overrides.`,
 var registryCmd = &cobra.Command{
 	Use:   "registry",
 	Short: "Manage template registries",
-	RunE:  helpOnNoArgs,
+	Long: `Manage template registries.
+With --dry-run, add and remove validate the same input, duplicate/missing
+registry, and config-path safety and writability conditions as the real command
+(remove also checks cache-eviction staging), without writing registries.json or
+touching the cache.`,
+	RunE: helpOnNoArgs,
 }
 
 var (
@@ -53,6 +59,20 @@ The --token flag stores the token in the config file; use the env var to avoid t
 		if err != nil {
 			return err
 		}
+		if dryRun {
+			if err := m.ValidateAdd(args[0], registryAddSubdirectory); err != nil {
+				return util.SanitizeError(err)
+			}
+			msg := fmt.Sprintf("Would add registry %q (%s)", args[0], util.Sanitize(templateregistry.RedactURL(args[1])))
+			if registryAddVersion != "" {
+				msg += fmt.Sprintf(" [version: %s]", util.Sanitize(registryAddVersion))
+			}
+			if registryAddSubdirectory != "" {
+				msg += fmt.Sprintf(" [subdir: %s]", util.Sanitize(registryAddSubdirectory))
+			}
+			fmt.Println(msg)
+			return nil
+		}
 		if err := m.Add(args[0], args[1], registryAddToken, registryAddVersion, registryAddSubdirectory); err != nil {
 			return err
 		}
@@ -76,6 +96,13 @@ var registryRemoveCmd = &cobra.Command{
 		m, err := templateregistry.NewManager()
 		if err != nil {
 			return err
+		}
+		if dryRun {
+			if err := m.ValidateRemove(args[0]); err != nil {
+				return util.SanitizeError(err)
+			}
+			fmt.Printf("Would remove registry %q\n", args[0])
+			return nil
 		}
 		if err := m.Remove(args[0]); err != nil {
 			// An EvictionWarning means the config change is already durable and
@@ -135,6 +162,9 @@ Use --registry to specify which registry to pull from.
 A pull makes a network request only when the cached copy is missing, invalid,
 or recorded for a different version or source URL; when a valid cached copy
 exists it is reported as up to date and no request is made. There is no --refresh flag; remove the cache to force a fetch.
+With --dry-run, no request is made and no cache entry is written; the command
+reports the template and redacted archive URL it would fetch, or that a cached
+copy is up to date. Remote availability is not checked.
 Authentication uses the stored token or the SCBAKE_REGISTRY_TOKEN_<NAME> env var.
 Pulled files are used as overrides by handlers that read template files; the
 git, svelte, and spring handlers currently scaffold without overridable
@@ -164,6 +194,10 @@ templates.`,
 			return err
 		}
 
+		if dryRun {
+			return planPullDryRun(m, templateName)
+		}
+
 		if pullRegistryName != "" {
 			fetched, err := m.PullContext(cmd.Context(), pullRegistryName, templateName)
 			if err != nil {
@@ -190,6 +224,47 @@ templates.`,
 
 		return nil
 	},
+}
+
+// planPullDryRun previews a pull without making a network request or writing
+// the cache. With --registry it previews that registry; otherwise it reports
+// the first configured registry whose plan is valid, matching the real scan's
+// try-in-order behavior. Remote availability is unknown until a real pull.
+func planPullDryRun(m *templateregistry.Manager, templateName string) error {
+	if pullRegistryName != "" {
+		plan, err := m.PlanPull(pullRegistryName, templateName)
+		if err != nil {
+			return util.SanitizeError(fmt.Errorf("pulling template %q from registry %q: %w", templateName, pullRegistryName, err))
+		}
+		printPullPlan(plan)
+		return nil
+	}
+
+	registries := m.List()
+	if len(registries) == 0 {
+		return errors.New("no registries configured; use 'scbake template registry add' first")
+	}
+	var lastErr error
+	for _, r := range registries {
+		plan, err := m.PlanPull(r.Name, templateName)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		printPullPlan(plan)
+		return nil
+	}
+	return util.SanitizeError(fmt.Errorf("could not pull %q from any registry: %v", templateName, lastErr))
+}
+
+func printPullPlan(plan templateregistry.PullPlan) {
+	if plan.Cached {
+		fmt.Printf("Would reuse cached template %q from registry %q (up to date)\n",
+			plan.TemplateName, plan.RegistryName)
+		return
+	}
+	fmt.Printf("Would pull template %q from registry %q (%s)\n",
+		plan.TemplateName, plan.RegistryName, util.Sanitize(plan.URL))
 }
 
 // printPullResult reports whether the template was downloaded or served from a
