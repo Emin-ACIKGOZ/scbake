@@ -12,7 +12,12 @@ import (
 	"os"
 	"scbake/internal/util/filelock"
 	"syscall"
+	"time"
 )
+
+// configLockPermissionGrace is how long a transient lock permission failure is
+// retried before treating it as a persistent permission denial.
+const configLockPermissionGrace = 500 * time.Millisecond
 
 // configFileChown and configLockChown are injectable for ownership-failure
 // tests; the production implementations call the file handle's Chown.
@@ -96,12 +101,17 @@ func preserveConfigOwnership(f *os.File, old os.FileInfo) error {
 	return nil
 }
 
+// isConfigLockPermissionError reports whether err is a lock permission denial.
+func isConfigLockPermissionError(err error) bool {
+	return errors.Is(err, fs.ErrPermission)
+}
+
 // shouldRetryConfigLockError reports whether a lock attempt failure can be
 // transient while another process is creating or releasing the lock. A lock
 // path that already exists but is briefly inaccessible (for example a new lock
 // file created under a restrictive umask before its mode is applied) is retried
-// until the caller's timeout; a missing lock path in an unwritable directory is
-// a persistent permission error and fails fast.
+// for the permission grace period; a missing lock path in an unwritable
+// directory is a persistent permission error and fails fast.
 func shouldRetryConfigLockError(err error, lockPath string) bool {
 	if errors.Is(err, filelock.ErrBusy) {
 		return true
