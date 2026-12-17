@@ -38,11 +38,12 @@ const maxSymlinkDepth = 255
 // Residual race (SCB-002): the path is validated as a string and re-resolved by
 // the operating system when the caller later opens it. A sufficiently fast
 // attacker who can replace a component between the check and the use can still
-// redirect the operation. Callers that write must additionally open the final
-// component with O_NOFOLLOW (see SafeOpenFile/SafeWriteFile), which rejects a
-// symlinked leaf and narrows the window, but fully closing it requires
-// directory-fd relative operations (openat2/os.Root), which are not available
-// here. The validated base root is therefore a trusted input.
+// redirect the operation. Callers that write must additionally run the write
+// preflight (see SafeOpenFile/SafeWriteFile/ValidateWriteTarget), which rejects
+// a symlinked leaf explicitly on every platform (and uses O_NOFOLLOW where
+// available), narrowing the window, but fully closing it requires directory-fd
+// relative operations (openat2/os.Root), which are not available here. The
+// validated base root is therefore a trusted input.
 func SafePath(baseDir, targetPath string) (string, error) {
 	if baseDir == "" {
 		return "", errors.New("base directory cannot be empty")
@@ -188,7 +189,7 @@ func refuseHardlinkedTarget(path string) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil // openNoFollow rejects symlinks.
+		return nil // rejectSymlinkLeaf rejects write leaves before this check.
 	}
 	if nlink, ok := hardlinkCount(info); ok && nlink > 1 {
 		return fmt.Errorf(
@@ -201,8 +202,9 @@ func refuseHardlinkedTarget(path string) error {
 
 // rejectNonRegular fails when path exists and is neither a regular file nor a
 // symlink. A missing path is allowed: callers may be about to create it. A
-// symlinked leaf is also allowed here because openNoFollow rejects it, keeping
-// the existing symlink diagnostics.
+// symlinked leaf is also allowed here because the write preflight rejects it
+// explicitly and reads rely on openNoFollow where supported, keeping the
+// existing symlink diagnostics.
 //
 // Opening a FIFO blocks until a peer appears, so a managed path (or a backup
 // source, base shadow, or lock/journal path) replaced by a FIFO would otherwise
@@ -222,6 +224,23 @@ func rejectNonRegular(path string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return &nonRegularError{path: path}
+	}
+	return nil
+}
+
+// rejectSymlinkLeaf refuses to write through a symlinked final component.
+// Write preflights use it on every platform so a platform without O_NOFOLLOW
+// cannot silently follow the leaf the way its native open would.
+func rejectSymlinkLeaf(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write %q: path is a symbolic link", path)
 	}
 	return nil
 }
@@ -278,7 +297,8 @@ func SafeReadFile(baseDir, targetPath string) ([]byte, error) {
 // SafeOpenFile validates targetPath containment inside baseDir then opens the
 // file without following a symlinked final component. Non-regular files are
 // rejected before opening, so a read or write never blocks on a FIFO. Writes
-// additionally refuse a hard-linked target (SCB-003).
+// additionally refuse a symlinked leaf on every platform and a hard-linked
+// target (SCB-003).
 func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.File, error) {
 	safePath, err := SafePath(baseDir, targetPath)
 	if err != nil {
@@ -290,6 +310,9 @@ func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.F
 	}
 
 	if writeIntent(flag) {
+		if err := rejectSymlinkLeaf(safePath); err != nil {
+			return nil, err
+		}
 		if err := refuseHardlinkedTarget(safePath); err != nil {
 			return nil, err
 		}
@@ -298,21 +321,45 @@ func SafeOpenFile(baseDir, targetPath string, flag int, perm os.FileMode) (*os.F
 	return openNoFollow(safePath, flag, perm)
 }
 
+// validateWriteTarget performs the containment, non-regular, symlink-leaf, and
+// hard-link preflight shared by SafeWriteFile and ValidateWriteTarget. It
+// returns the resolved safe path without opening it.
+func validateWriteTarget(baseDir, targetPath string) (string, error) {
+	safePath, err := SafePath(baseDir, targetPath)
+	if err != nil {
+		return "", err
+	}
+
+	if err := rejectNonRegular(safePath); err != nil {
+		return "", err
+	}
+
+	if err := rejectSymlinkLeaf(safePath); err != nil {
+		return "", err
+	}
+
+	if err := refuseHardlinkedTarget(safePath); err != nil {
+		return "", err
+	}
+	return safePath, nil
+}
+
+// ValidateWriteTarget runs the same containment, non-regular, symlink-leaf,
+// and hard-link checks as SafeWriteFile without opening or modifying
+// targetPath. Read-only callers such as dry-run previews use it so a planned
+// write rejects targets the real write would refuse on every platform.
+func ValidateWriteTarget(baseDir, targetPath string) error {
+	_, err := validateWriteTarget(baseDir, targetPath)
+	return err
+}
+
 // SafeWriteFile validates targetPath containment inside baseDir then writes the
 // file without following a symlinked final component. Non-regular files are
 // rejected before opening (a FIFO write would block), and a hard-linked target
 // is refused (SCB-003).
 func SafeWriteFile(baseDir, targetPath string, data []byte, perm os.FileMode) error {
-	safePath, err := SafePath(baseDir, targetPath)
+	safePath, err := validateWriteTarget(baseDir, targetPath)
 	if err != nil {
-		return err
-	}
-
-	if err := rejectNonRegular(safePath); err != nil {
-		return err
-	}
-
-	if err := refuseHardlinkedTarget(safePath); err != nil {
 		return err
 	}
 

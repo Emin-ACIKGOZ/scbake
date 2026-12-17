@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -309,12 +310,13 @@ func checkUpdatePreconditions(m *types.Manifest, rootPath, lang string, withTemp
 // withRootLock serializes mutating runs against the same project root. Only
 // `new` may create a missing root; apply/update must fail before creating an
 // empty directory. Dry runs stay lock-free so they can inspect a project while
-// another process writes; their existing pending-transaction check remains the
-// consistency guard. The deferred release is registered before runApply/runUpdate
-// defer their rollback, so commit or rollback finishes before the lock is
-// released.
+// another process writes; they still reject a missing existing-project root
+// with the same error class as the real lock path, and their
+// pending-transaction check remains the consistency guard. The deferred release
+// is registered before runApply/runUpdate defer their rollback, so commit or
+// rollback finishes before the lock is released.
 func withRootLock(rc RunContext, fn func() error) error {
-	if rc.DryRun {
+	if rc.DryRun && rc.NewProject {
 		return fn()
 	}
 
@@ -323,6 +325,12 @@ func withRootLock(rc RunContext, fn func() error) error {
 	})
 	if err != nil {
 		return fmt.Errorf("failed to find project root: %w", err)
+	}
+	if rc.DryRun {
+		if err := validateDryRunRoot(root); err != nil {
+			return err
+		}
+		return fn()
 	}
 
 	lock, err := transaction.AcquireRootLock(root, rc.NewProject)
@@ -334,6 +342,24 @@ func withRootLock(rc RunContext, fn func() error) error {
 	}()
 
 	return fn()
+}
+
+// validateDryRunRoot enforces the existing-project root requirement that
+// AcquireRootLock applies on a real run, without creating .scbake or taking
+// the lock. A missing root therefore fails a dry run with the same
+// fs.ErrNotExist error class as the real run.
+func validateDryRunRoot(root string) error {
+	info, err := os.Stat(root)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("project root %s does not exist: %w", util.Sanitize(root), fs.ErrNotExist)
+		}
+		return fmt.Errorf("failed to stat project root %s: %w", util.Sanitize(root), util.SanitizeError(err))
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("project root %s is not a directory", util.Sanitize(root))
+	}
+	return nil
 }
 
 // resolveUpdateSelection derives the language and tooling templates that were

@@ -263,3 +263,50 @@ func TestRemoveFailedProjectReleasesLockBeforeRename(t *testing.T) {
 	}
 	assertNoFailedProjectStaging(t, parent)
 }
+
+// TestMissingTargetDryRunMatchesRealRun is a regression test for #254: a dry
+// run on a missing existing-project target must fail with the same
+// fs.ErrNotExist error class and exit status as the real run, without creating
+// the missing directory.
+func TestMissingTargetDryRunMatchesRealRun(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "apply", args: []string{"apply", "--with", "editorconfig"}},
+		{name: "update", args: []string{"update"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			missing := filepath.Join(t.TempDir(), "missing")
+
+			resetFlags()
+			defer resetFlags()
+			dryArgs := append(append([]string{}, tc.args...), "--dry-run", missing)
+			dryErr := executeCLI(dryArgs...)
+			if dryErr == nil {
+				t.Fatal("dry run on a missing target unexpectedly succeeded")
+			}
+
+			resetFlags()
+			realArgs := append(append([]string{}, tc.args...), missing)
+			realErr := executeCLI(realArgs...)
+			if realErr == nil {
+				t.Fatal("real run on a missing target unexpectedly succeeded")
+			}
+
+			for label, err := range map[string]error{"dry run": dryErr, "real run": realErr} {
+				if !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s error = %v, want fs.ErrNotExist", label, err)
+				}
+				if code := commandExitCode(err, nil); code != fileutil.ExitError {
+					t.Errorf("%s exit code = %d, want %d", label, code, fileutil.ExitError)
+				}
+			}
+			if _, err := os.Stat(missing); !os.IsNotExist(err) {
+				t.Errorf("missing target was created (stat err: %v)", err)
+			}
+		})
+	}
+}

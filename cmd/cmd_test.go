@@ -39,6 +39,9 @@ func resetFlags() {
 	conflictStrategyFlag = types.ConflictFail
 	newConflictStrategyFlag = types.ConflictFail
 	pullRegistryName = ""
+	registryAddToken = ""
+	registryAddVersion = ""
+	registryAddSubdirectory = ""
 }
 
 // skipIfAncestorHasMarker keeps a marker-less fixture meaningful when TMPDIR
