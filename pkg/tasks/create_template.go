@@ -100,7 +100,8 @@ type CreateTemplateTask struct {
 	TemplateName string
 
 	// dryRunNote is the read-only reconciliation note recorded by Validate and
-	// surfaced through DryRunNote. It is empty for an ordinary write.
+	// surfaced through DryRunNote. It is empty for an ordinary create; an
+	// existing-file overwrite records "overwrites existing file".
 	dryRunNote string
 }
 
@@ -1478,13 +1479,15 @@ func (t *CreateTemplateTask) render(tc types.TaskContext) ([]byte, error) {
 }
 
 // DryRunNote implements types.DryRunAnnotator. Validate records the note from
-// the same decision WriteManagedFile would use; an ordinary create or update
-// records no note, leaving the executor's description unchanged.
+// the same decision WriteManagedFile would use; an ordinary create records no
+// note, while an existing-file overwrite records "overwrites existing file" and
+// skip/artifact outcomes record their own note.
 func (t *CreateTemplateTask) DryRunNote() string { return t.dryRunNote }
 
 // DryRunVerb implements types.DryRunVerbProvider. A reconciliation note that
-// means no canonical write makes the preview say "Skip" instead of "Create"; a
-// diverted write names the artifact it would produce.
+// means no canonical write makes the preview say "Skip" instead of "Create"; an
+// existing-file overwrite says "Overwrite"; a diverted write names the artifact
+// it would produce.
 func (t *CreateTemplateTask) DryRunVerb() string { return DryRunVerbForNote(t.dryRunNote) }
 
 // Validate resolves, renders, and reconciles the template without creating
@@ -1534,22 +1537,25 @@ func PlanManagedFile(tc types.TaskContext, outputRelPath string, content []byte)
 
 // DryRunVerbForNote maps a managed-file reconciliation note to the dry-run verb
 // that replaces the description's leading word. An empty note means the
-// ordinary create or update path, so the verb is empty too.
+// ordinary create path, so the verb is empty too; existing-file overwrites map
+// to "Overwrite".
 func DryRunVerbForNote(note string) string {
 	switch note {
 	case "no change", "local edits preserved", "unchanged", "base repair only":
 		return "Skip"
 	case "conflict; would write artifact":
 		return "Write artifact for"
+	case "overwrites existing file":
+		return "Overwrite"
 	default:
 		return ""
 	}
 }
 
 // managedFileDryRunNote describes a reconciliation that does not perform a
-// plain create or update. An empty note means the ordinary write path, so a
-// preview only gains text when the real run would skip, preserve, or divert
-// the write.
+// plain create. An empty note means the target does not exist yet (ordinary
+// create); an existing differing target records "overwrites existing file",
+// while no-op, preserved-edit, and artifact outcomes record their own note.
 func managedFileDryRunNote(absPath string, decision managedFileDecision) string {
 	if decision.writePath == "" {
 		return "no change"
@@ -1560,8 +1566,15 @@ func managedFileDryRunNote(absPath string, decision managedFileDecision) string 
 	if decision.override != nil && sameFileContent(absPath, decision.override) {
 		return "local edits preserved"
 	}
-	if sameFileContent(absPath, decision.content) {
+	pending := decision.content
+	if decision.override != nil {
+		pending = decision.override
+	}
+	if sameFileContent(absPath, pending) {
 		return "unchanged"
+	}
+	if _, err := os.Lstat(absPath); err == nil {
+		return "overwrites existing file"
 	}
 	return ""
 }

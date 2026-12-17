@@ -42,19 +42,74 @@ func (m *Manager) Pull(registryName, templateName string) error {
 // fetched=true when a download happened and fetched=false when a valid cached
 // copy was reused (in which case no request is made).
 func (m *Manager) PullContext(ctx context.Context, registryName, templateName string) (bool, error) {
+	pr, err := m.pullRequest(ctx, registryName, templateName)
+	if err != nil {
+		return false, err
+	}
+	return m.pullFromURL(pr)
+}
+
+// PullPlan describes what a pull would do without contacting the registry or
+// writing the cache. URL is the redacted archive URL a cache miss would fetch.
+type PullPlan struct {
+	RegistryName string
+	TemplateName string
+	URL          string
+	Version      string
+	Subdirectory string
+	// Cached reports that a valid cached copy already satisfies the pull, so
+	// the real command would perform no request and write no cache entry.
+	Cached bool
+}
+
+// PlanPull computes what PullContext would do without making a network request
+// or writing the cache. It shares the request construction, containment check,
+// and cache validation with the real pull, so invalid names, registries,
+// subdirectories, cache paths, and download URLs fail the same way.
+func (m *Manager) PlanPull(registryName, templateName string) (PullPlan, error) {
+	pr, err := m.pullRequest(context.Background(), registryName, templateName)
+	if err != nil {
+		return PullPlan{}, err
+	}
+	manifestPath := TemplateManifestPath(m.cacheDir, pr.registryName, pr.templateName)
+	if err := m.validatePull(pr, manifestPath); err != nil {
+		return PullPlan{}, err
+	}
+	plan := PullPlan{
+		RegistryName: pr.registryName,
+		TemplateName: pr.templateName,
+		URL:          RedactURL(pr.downloadURL),
+		Version:      pr.version,
+		Subdirectory: pr.subdirectory,
+	}
+	if cacheIsValid(pr, manifestPath) {
+		plan.Cached = true
+		return plan, nil
+	}
+	// A cache miss would construct the request before contacting the registry;
+	// validate it here without sending anything so malformed URLs fail alike.
+	if _, err := newDownloadRequest(pr.ctx, pr.downloadURL, pr.token); err != nil {
+		return PullPlan{}, err
+	}
+	return plan, nil
+}
+
+// pullRequest resolves the registry, token, archive URL, and cache destination
+// shared by PullContext and PlanPull.
+func (m *Manager) pullRequest(ctx context.Context, registryName, templateName string) (pullRequest, error) {
 	if err := ValidateName(registryName); err != nil {
-		return false, fmt.Errorf("invalid registry name: %w", err)
+		return pullRequest{}, fmt.Errorf("invalid registry name: %w", err)
 	}
 	if err := ValidateName(templateName); err != nil {
-		return false, fmt.Errorf("invalid template name: %w", err)
+		return pullRequest{}, fmt.Errorf("invalid template name: %w", err)
 	}
 
 	registry := m.Get(registryName)
 	if registry == nil {
-		return false, fmt.Errorf("registry %q not found", registryName)
+		return pullRequest{}, fmt.Errorf("registry %q not found", registryName)
 	}
 	if err := validateSubdirectory(registry.Subdirectory); err != nil {
-		return false, err
+		return pullRequest{}, err
 	}
 
 	token := registry.Token
@@ -71,7 +126,7 @@ func (m *Manager) PullContext(ctx context.Context, registryName, templateName st
 	downloadURL = fmt.Sprintf("%s/%s.tar.gz", strings.TrimRight(downloadURL, "/"), templatePart)
 
 	destDir := TemplateCachePath(m.cacheDir, registryName, templateName)
-	pullCtx := pullRequest{
+	return pullRequest{
 		ctx:          ctx,
 		downloadURL:  downloadURL,
 		token:        token,
@@ -81,8 +136,7 @@ func (m *Manager) PullContext(ctx context.Context, registryName, templateName st
 		subdirectory: registry.Subdirectory,
 		version:      registry.Version,
 		source:       cacheSourceKey(downloadURL),
-	}
-	return m.pullFromURL(pullCtx)
+	}, nil
 }
 
 // PullFromURL downloads a template archive from an arbitrary URL and caches it.
@@ -395,10 +449,9 @@ func doDownload(downloadURL, token, name string) (*http.Response, error) {
 	return doDownloadContext(context.Background(), downloadURL, token, name)
 }
 
-func doDownloadContext(ctx context.Context, downloadURL, token, name string) (*http.Response, error) {
-	// The caller owns ctx and must keep it alive until resp.Body is read. The
-	// client timeout below bounds the whole exchange in addition to whatever
-	// cancellation the caller supplies.
+// newDownloadRequest builds the authenticated request without sending it. It is
+// shared by the real download and PlanPull so URL validation agrees.
+func newDownloadRequest(ctx context.Context, downloadURL, token string) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		redactURLError(err)
@@ -407,6 +460,17 @@ func doDownloadContext(ctx context.Context, downloadURL, token, name string) (*h
 
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return req, nil
+}
+
+func doDownloadContext(ctx context.Context, downloadURL, token, name string) (*http.Response, error) {
+	// The caller owns ctx and must keep it alive until resp.Body is read. The
+	// client timeout below bounds the whole exchange in addition to whatever
+	// cancellation the caller supplies.
+	req, err := newDownloadRequest(ctx, downloadURL, token)
+	if err != nil {
+		return nil, err
 	}
 
 	// Bound the whole request (connect, redirects, and body read) with the
