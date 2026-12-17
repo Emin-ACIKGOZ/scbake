@@ -18,8 +18,16 @@ import (
 // writing through a hard-linked target, then takes a non-blocking exclusive
 // flock, retrying on EINTR.
 func openLockFile(baseDir, path string, perm os.FileMode) (*os.File, error) {
+	existed := lockPathExists(path)
 	f, err := fileutil.SafeOpenFile(baseDir, path, os.O_CREATE|os.O_RDWR, perm)
 	if err != nil {
+		return nil, err
+	}
+	// Apply the group/world permission bits before taking the lock so a
+	// concurrent group member sees the shared mode as early as possible; the
+	// caller also retries transient permission failures until its timeout.
+	if err := applyLockPerm(f, perm, existed); err != nil {
+		_ = f.Close()
 		return nil, err
 	}
 	for {

@@ -14,15 +14,14 @@ import (
 	"scbake/internal/util/fileutil"
 )
 
-const (
-	// maxRootLockAttempts bounds the outer acquisition loop.
-	maxRootLockAttempts = 3
-	rootLockDirPerm     = os.FileMode(0o700)
-)
+const rootLockDirPerm = os.FileMode(0o700)
 
 // ErrBusy reports that another scbake process holds the project's root lock.
 // Callers may retry after that process finishes.
 var ErrBusy = errors.New("another scbake process is operating on this project; retry after it finishes")
+
+// acquireRootLockFn is a test seam for the project-lock acquisition call.
+var acquireRootLockFn = tryAcquireRootLock
 
 // RootLock is an exclusive advisory lock on a project root, held for the whole
 // mutation critical section: manifest load through commit or rollback.
@@ -53,16 +52,15 @@ func AcquireRootLock(root string, createRoot ...bool) (*RootLock, error) {
 		return nil, err
 	}
 
-	for attempt := 0; attempt < maxRootLockAttempts; attempt++ {
-		lock, retry, err := tryAcquireRootLock(paths)
-		if err != nil {
-			return nil, err
+	lock, err := acquireRootLockFn(paths)
+	if err != nil {
+		if errors.Is(err, filelock.ErrPathChanged) {
+			return nil, fmt.Errorf("failed to acquire project lock %s: %w",
+				util.Sanitize(paths.lockPath), filelock.ErrPathChanged)
 		}
-		if !retry {
-			return lock, nil
-		}
+		return nil, err
 	}
-	return nil, fmt.Errorf("failed to acquire project lock %s: lock path kept changing", util.Sanitize(paths.lockPath))
+	return lock, nil
 }
 
 // rootLockPaths holds the canonical root and its lock locations.
@@ -93,10 +91,10 @@ func resolveRootLockPaths(root string, createRoot bool) (rootLockPaths, error) {
 	}, nil
 }
 
-// tryAcquireRootLock makes one acquisition attempt through the shared
-// cooperative file lock. retry reports that .scbake was pruned or the lock path
-// was replaced, so the caller should reopen it.
-func tryAcquireRootLock(paths rootLockPaths) (*RootLock, bool, error) {
+// tryAcquireRootLock acquires the project lock through the shared cooperative
+// file lock, whose bounded retries handle concurrent state-dir pruning and
+// lock-path replacement.
+func tryAcquireRootLock(paths rootLockPaths) (*RootLock, error) {
 	prepare := func() error {
 		if err := ensureRootLockDir(paths); err != nil {
 			shouldRetry, classifiedErr := classifyRootLockDirError(paths, err)
@@ -113,11 +111,11 @@ func tryAcquireRootLock(paths rootLockPaths) (*RootLock, bool, error) {
 	lock, err := filelock.TryAcquire(paths.root, paths.lockPath, fileutil.PrivateFilePerms, prepare)
 	if err != nil {
 		if errors.Is(err, filelock.ErrBusy) {
-			return nil, false, fmt.Errorf("%w: %s", ErrBusy, util.Sanitize(paths.root))
+			return nil, fmt.Errorf("%w: %s", ErrBusy, util.Sanitize(paths.root))
 		}
-		return nil, false, err
+		return nil, err
 	}
-	return &RootLock{lock: lock, root: paths.root}, false, nil
+	return &RootLock{lock: lock, root: paths.root}, nil
 }
 
 // classifyRootLockDirError maps a failed ensureRootLockDir call to a retry or a

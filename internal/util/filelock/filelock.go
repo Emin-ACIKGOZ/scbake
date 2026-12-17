@@ -34,6 +34,10 @@ var ErrBusy = errors.New("lock is held by another process")
 // locking primitive, so callers fail closed instead of running unserialized.
 var ErrUnsupported = errors.New("file locking is not supported on this platform")
 
+// ErrPathChanged reports that the lock path kept disappearing or being replaced
+// before acquisition could be validated.
+var ErrPathChanged = errors.New("lock path kept changing")
+
 // Lock is a held exclusive advisory lock on a file path.
 type Lock struct {
 	file *os.File
@@ -53,8 +57,19 @@ type Lock struct {
 // lock during an unlink race. The returned error wraps ErrBusy when another
 // process holds the lock, and ErrUnsupported on unsupported platforms.
 func TryAcquire(baseDir, path string, perm os.FileMode, prepare func() error) (*Lock, error) {
+	return tryAcquireWith(baseDir, path, perm, prepare, openLockFile, runtime.GOOS)
+}
+
+// tryAcquireWith is the injectable acquisition loop used by tests.
+func tryAcquireWith(
+	baseDir, path string,
+	perm os.FileMode,
+	prepare func() error,
+	open func(baseDir, path string, perm os.FileMode) (*os.File, error),
+	goos string,
+) (*Lock, error) {
 	for attempt := 0; attempt < maxPathAttempts; attempt++ {
-		lock, retry, err := tryAcquireOnce(baseDir, path, perm, prepare, openLockFile, runtime.GOOS)
+		lock, retry, err := tryAcquireOnce(baseDir, path, perm, prepare, open, goos)
 		if err != nil {
 			return nil, err
 		}
@@ -62,7 +77,7 @@ func TryAcquire(baseDir, path string, perm os.FileMode, prepare func() error) (*
 			return lock, nil
 		}
 	}
-	return nil, fmt.Errorf("failed to acquire file lock %s: lock path kept changing", util.Sanitize(path))
+	return nil, fmt.Errorf("failed to acquire file lock %s: %w", util.Sanitize(path), ErrPathChanged)
 }
 
 // tryAcquireOnce makes one acquisition attempt. retry reports that the lock
@@ -75,45 +90,93 @@ func tryAcquireOnce(
 	open func(baseDir, path string, perm os.FileMode) (*os.File, error),
 	goos string,
 ) (lock *Lock, retry bool, err error) {
-	var f *os.File
-	for openAttempt := 0; ; openAttempt++ {
-		if prepare != nil {
-			if err := prepare(); err != nil {
-				return nil, false, err
-			}
-		}
+	f, retry, err := openLockWithRetry(baseDir, path, perm, prepare, open, goos)
+	if err != nil || retry {
+		return nil, retry, err
+	}
+	if !lockPathMatches(f, path) {
+		// The path was unlinked or replaced between open and lock: drop the
+		// stale handle and retry from open.
+		_ = closeLockFile(f)
+		return nil, true, nil
+	}
+	return &Lock{file: f, path: path}, false, nil
+}
 
-		existed := lockPathExists(path)
-		f, err = open(baseDir, path, perm)
-		if err != nil {
-			if errors.Is(err, ErrBusy) {
-				return nil, false, err
-			}
-			// Another release may have removed the lock or its directory.
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, true, nil
-			}
-			if openAttempt+1 < maxOpenAttempts && isRetryableOpenError(goos, err) {
-				time.Sleep(openBackoff(openAttempt))
-				continue
-			}
+// openLockWithRetry runs the bounded open loop and applies the requested lock
+// file permissions before returning the held handle.
+func openLockWithRetry(
+	baseDir, path string,
+	perm os.FileMode,
+	prepare func() error,
+	open func(baseDir, path string, perm os.FileMode) (*os.File, error),
+	goos string,
+) (*os.File, bool, error) {
+	for attempt := 0; ; attempt++ {
+		f, existed, opened, err := openLockAttempt(baseDir, path, perm, prepare, open)
+		if err == nil {
+			return finishOpenLock(f, perm, existed)
+		}
+		if !opened {
+			// A prepare error is terminal (for example a missing project root).
 			return nil, false, util.SanitizeError(err)
 		}
-		if err := applyLockPerm(f, perm, existed); err != nil {
-			_ = closeLockFile(f)
-			return nil, false, util.SanitizeError(err)
+		retry, wait, terminalErr := classifyOpenError(attempt, goos, err)
+		if terminalErr != nil {
+			return nil, false, terminalErr
 		}
-		break
+		if retry {
+			return nil, true, nil
+		}
+		if wait {
+			time.Sleep(openBackoff(attempt))
+		}
 	}
+}
 
-	if lockPathMatches(f, path) {
-		return &Lock{file: f, path: path}, false, nil
+// finishOpenLock applies lock file permissions and closes the handle if that
+// fails.
+func finishOpenLock(f *os.File, perm os.FileMode, existed bool) (*os.File, bool, error) {
+	if err := applyLockPerm(f, perm, existed); err != nil {
+		_ = closeLockFile(f)
+		return nil, false, util.SanitizeError(err)
 	}
+	return f, false, nil
+}
 
-	// The path was unlinked or replaced between open and lock: drop the stale
-	// handle and retry from open.
-	_ = closeLockFile(f)
-	return nil, true, nil
+// classifyOpenError maps an open error to a path retry, a short retry after
+// backoff, or a terminal error.
+func classifyOpenError(attempt int, goos string, err error) (retry, wait bool, terminal error) {
+	switch {
+	case errors.Is(err, ErrBusy):
+		return false, false, err
+	case errors.Is(err, fs.ErrNotExist):
+		// Another release may have removed the lock or its directory.
+		return true, false, nil
+	case attempt+1 < maxOpenAttempts && isRetryableOpenError(goos, err):
+		return false, true, nil
+	default:
+		return false, false, util.SanitizeError(err)
+	}
+}
+
+// openLockAttempt prepares and opens the lock path once, reporting whether the
+// path existed before the open and whether the error (if any) came from open
+// rather than prepare.
+func openLockAttempt(
+	baseDir, path string,
+	perm os.FileMode,
+	prepare func() error,
+	open func(baseDir, path string, perm os.FileMode) (*os.File, error),
+) (*os.File, bool, bool, error) {
+	if prepare != nil {
+		if err := prepare(); err != nil {
+			return nil, false, false, err
+		}
+	}
+	existed := lockPathExists(path)
+	f, err := open(baseDir, path, perm)
+	return f, existed, true, err
 }
 
 // lockPathExists reports whether path existed before an open attempt, used only
@@ -168,6 +231,19 @@ func (l *Lock) Release() error {
 	f, path := l.file, l.path
 	l.file = nil
 	return util.SanitizeError(releaseLockFile(f, path))
+}
+
+// Chown changes the owner and group of the held lock file. Callers that share
+// a config with a group can copy the config's group onto the lock file so group
+// members can open it.
+func (l *Lock) Chown(uid, gid int) error {
+	if l == nil || l.file == nil {
+		return nil
+	}
+	if err := l.file.Chown(uid, gid); err != nil {
+		return util.SanitizeError(err)
+	}
+	return nil
 }
 
 // lockPathMatches reports whether the open handle and path still name the same

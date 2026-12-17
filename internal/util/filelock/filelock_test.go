@@ -77,6 +77,31 @@ func TestIsRetryableOpenError(t *testing.T) {
 	}
 }
 
+// TestTryAcquire_ExhaustsPathReplacements forces every opened handle to name a
+// different path than the requested lock path and verifies exhaustion returns
+// ErrPathChanged after the bounded number of attempts.
+func TestTryAcquire_ExhaustsPathReplacements(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	other := path + ".other"
+	attempts := 0
+	open := func(baseDir, _ string, perm os.FileMode) (*os.File, error) {
+		attempts++
+		return openLockFile(baseDir, other, perm)
+	}
+	lock, err := tryAcquireWith(dir, path, 0o600, nil, open, "linux")
+	if lock != nil {
+		_ = lock.Release()
+		t.Fatal("tryAcquireWith returned a lock after path replacement exhaustion")
+	}
+	if !errors.Is(err, ErrPathChanged) {
+		t.Fatalf("tryAcquireWith error = %v, want ErrPathChanged", err)
+	}
+	if attempts != maxPathAttempts {
+		t.Errorf("open attempts = %d, want %d", attempts, maxPathAttempts)
+	}
+}
+
 // TestTryAcquireOnce_RetriesTransientDarwinEINVAL verifies a transient Darwin
 // open EINVAL is retried and the next successful open is returned.
 func TestTryAcquireOnce_RetriesTransientDarwinEINVAL(t *testing.T) {
@@ -230,7 +255,7 @@ func TestLock_ReleaseDoesNotRemoveReplacement(t *testing.T) {
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release() failed: %v", err)
 	}
-	content, err := os.ReadFile(path)
+	content, err := os.ReadFile(path) //nolint:gosec // test-controlled lock path
 	if err != nil {
 		t.Fatalf("Release removed the replacement lock file: %v", err)
 	}

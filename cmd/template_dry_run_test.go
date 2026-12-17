@@ -321,20 +321,24 @@ func TestTemplateRegistryDryRunRejectsDanglingConfigSymlink(t *testing.T) {
 }
 
 // TestTemplateRegistrySymlinkConfigDryRunMatchesReal is a platform test for
-// symlinked config leaves: real save and dry-run validation reject the symlink
-// even where the platform lacks O_NOFOLLOW.
+// symlinked config leaves: real save and dry-run validation agree that the
+// resolved target is updated in place while the config symlink is preserved.
 func TestTemplateRegistrySymlinkConfigDryRunMatchesReal(t *testing.T) { //nolint:cyclop // operation table with parity assertions
 	operations := []struct {
-		name string
-		args []string
+		name        string
+		args        []string
+		wantPresent string
+		wantAbsent  string
 	}{
 		{
-			name: "add",
-			args: []string{"template", "registry", "add", "beta", "https://example.com/x"},
+			name:        "add",
+			args:        []string{"template", "registry", "add", "beta", "https://example.com/x"},
+			wantPresent: `"beta"`,
 		},
 		{
-			name: "remove",
-			args: []string{"template", "registry", "remove", "acme"},
+			name:       "remove",
+			args:       []string{"template", "registry", "remove", "acme"},
+			wantAbsent: `"acme"`,
 		},
 	}
 
@@ -355,29 +359,35 @@ func TestTemplateRegistrySymlinkConfigDryRunMatchesReal(t *testing.T) { //nolint
 			dryArgs := append(append([]string{}, op.args...), "--dry-run")
 			var dryErr error
 			captureStdout(t, func() { dryErr = executeCLI(dryArgs...) })
-			if dryErr == nil {
-				t.Fatal("dry run accepted a symlinked config file")
+			if dryErr != nil {
+				t.Fatalf("dry run rejected a symlinked config file: %v", dryErr)
 			}
-			if !strings.Contains(dryErr.Error(), "symbolic link") {
-				t.Errorf("dry-run error = %q, want it to reject the symlink", dryErr)
+			afterDry, err := os.ReadFile(realPath) //nolint:gosec // test-controlled config path
+			if err != nil {
+				t.Fatalf("reading symlink target after dry run: %v", err)
+			}
+			if string(afterDry) != string(before) {
+				t.Errorf("dry run changed symlink target: before=%s after=%s", before, afterDry)
 			}
 
 			resetFlags()
 			var realErr error
 			captureStdout(t, func() { realErr = executeCLI(op.args...) })
-			if realErr == nil {
-				t.Fatal("real command accepted a symlinked config file")
+			if realErr != nil {
+				t.Fatalf("real command rejected a symlinked config file: %v", realErr)
 			}
-			if !strings.Contains(realErr.Error(), "symbolic link") {
-				t.Errorf("real-run error = %q, want it to reject the symlink", realErr)
-			}
-
 			after, err := os.ReadFile(realPath) //nolint:gosec // test-controlled config path
 			if err != nil {
 				t.Fatalf("reading symlink target: %v", err)
 			}
-			if len(after) == 0 || string(after) != string(before) {
-				t.Errorf("symlink target changed:\nbefore=%s\nafter=%s", before, after)
+			if string(after) == string(before) {
+				t.Errorf("real command did not update symlink target: before=%s", before)
+			}
+			if op.wantPresent != "" && !strings.Contains(string(after), op.wantPresent) {
+				t.Errorf("updated symlink target missing %s: %s", op.wantPresent, after)
+			}
+			if op.wantAbsent != "" && strings.Contains(string(after), op.wantAbsent) {
+				t.Errorf("updated symlink target still contains %s: %s", op.wantAbsent, after)
 			}
 			info, err := os.Lstat(configPath)
 			if err != nil {
@@ -434,4 +444,123 @@ func TestTemplateRegistryDryRunRelativeConfigPathMatchesReal(t *testing.T) {
 	if len(seeded) == 0 {
 		t.Fatal("real run created an empty registry config")
 	}
+}
+
+// TestTemplateRegistryInvalidLockStateParity verifies dry-run and real registry
+// mutations both reject a writable config whose sibling lock cannot be created
+// (read-only directory or symlinked lock leaf) without changing files.
+//
+//nolint:cyclop // two lock-state fixtures with dry/real parity assertions
+func TestTemplateRegistryInvalidLockStateParity(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX directory permissions and symlink semantics are required")
+	}
+	operations := []struct {
+		name string
+		args []string
+	}{
+		{name: "add", args: []string{"template", "registry", "add", "beta", "https://example.com/x"}},
+		{name: "remove", args: []string{"template", "registry", "remove", "acme"}},
+	}
+
+	t.Run("read-only config directory", func(t *testing.T) {
+		for _, op := range operations {
+			t.Run(op.name, func(t *testing.T) {
+				resetFlags()
+				t.Cleanup(resetFlags)
+				isolateXDGDirs(t)
+				configPath := registryConfigPath(t)
+				before := seedRegistryConfig(t, configPath, "acme")
+				configDir := filepath.Dir(configPath)
+				if err := os.Chmod(configDir, 0o555); err != nil { //nolint:gosec // deliberately remove write permission
+					t.Fatalf("chmod config dir: %v", err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(configDir, 0o750) }) //nolint:gosec // restore test fixture permissions
+
+				for _, dry := range []bool{true, false} {
+					resetFlags()
+					args := append([]string{}, op.args...)
+					if dry {
+						args = append(args, "--dry-run")
+					}
+					var err error
+					captureStdout(t, func() { err = executeCLI(args...) })
+					if err == nil {
+						t.Fatalf("dry=%v succeeded with an unwritable lock directory", dry)
+					}
+					if !strings.Contains(err.Error(), "lock") || !errors.Is(err, fs.ErrPermission) {
+						t.Errorf("dry=%v error = %v, want lock permission rejection", dry, err)
+					}
+				}
+				after, err := os.ReadFile(configPath) //nolint:gosec // test-controlled config path
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(after) != string(before) {
+					t.Fatalf("config changed after rejected lock preflight: %s", after)
+				}
+				if _, statErr := os.Lstat(configPath + ".lock"); !os.IsNotExist(statErr) {
+					t.Errorf("lock file was created: %v", statErr)
+				}
+			})
+		}
+	})
+
+	t.Run("symlinked lock path", func(t *testing.T) {
+		for _, op := range operations {
+			t.Run(op.name, func(t *testing.T) {
+				resetFlags()
+				t.Cleanup(resetFlags)
+				isolateXDGDirs(t)
+				configPath := registryConfigPath(t)
+				before := seedRegistryConfig(t, configPath, "acme")
+				lockTarget := filepath.Join(filepath.Dir(configPath), "lock-target")
+				targetData := []byte("lock target")
+				if err := os.WriteFile(lockTarget, targetData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				lockPath := configPath + ".lock"
+				if err := os.Symlink(lockTarget, lockPath); err != nil {
+					t.Skipf("symlink creation unavailable: %v", err)
+				}
+
+				for _, dry := range []bool{true, false} {
+					resetFlags()
+					args := append([]string{}, op.args...)
+					if dry {
+						args = append(args, "--dry-run")
+					}
+					var err error
+					captureStdout(t, func() { err = executeCLI(args...) })
+					if err == nil {
+						t.Fatalf("dry=%v succeeded with a symlinked lock path", dry)
+					}
+					if !strings.Contains(err.Error(), "symbolic link") {
+						t.Errorf("dry=%v error = %v, want symlink rejection", dry, err)
+					}
+				}
+				after, err := os.ReadFile(configPath) //nolint:gosec // test-controlled config path
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(after) != string(before) {
+					t.Fatalf("config changed after rejected symlink lock preflight: %s", after)
+				}
+				targetAfter, err := os.ReadFile(lockTarget) //nolint:gosec // test-controlled lock target
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(targetAfter) != string(targetData) {
+					t.Fatalf("lock symlink target changed: %q", targetAfter)
+				}
+				info, err := os.Lstat(lockPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode()&os.ModeSymlink == 0 {
+					t.Fatal("lock symlink was replaced")
+				}
+			})
+		}
+	})
 }

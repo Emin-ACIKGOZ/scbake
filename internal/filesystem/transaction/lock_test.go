@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"scbake/internal/util/filelock"
 	"scbake/internal/util/fileutil"
 	"strings"
 	"testing"
@@ -220,17 +221,43 @@ func TestAcquireRootLock_RecreatesPrunedStateDir(t *testing.T) {
 		t.Fatalf("remove state dir: %v", err)
 	}
 
-	lock, retry, err := tryAcquireRootLock(paths)
+	lock, err := tryAcquireRootLock(paths)
 	if err != nil {
 		t.Fatalf("tryAcquireRootLock() failed after .scbake was pruned: %v", err)
 	}
-	if retry || lock == nil {
-		t.Fatalf("tryAcquireRootLock() = (%v, %v), want a held lock", lock, retry)
+	if lock == nil {
+		t.Fatal("tryAcquireRootLock() = nil lock, want a held lock")
 	}
 	defer func() { _ = lock.Release() }()
 
 	if _, err := os.Stat(paths.lockPath); err != nil {
 		t.Fatalf("lock file missing after recreating state dir: %v", err)
+	}
+}
+
+// TestAcquireRootLock_PathChangedErrorContext verifies filelock path-churn
+// exhaustion keeps the project-lock diagnostic prefix and wrapped sentinel.
+func TestAcquireRootLock_PathChangedErrorContext(t *testing.T) {
+	root := t.TempDir()
+	original := acquireRootLockFn
+	t.Cleanup(func() { acquireRootLockFn = original })
+	acquireRootLockFn = func(rootLockPaths) (*RootLock, error) {
+		return nil, fmt.Errorf("lock path kept changing: %w", filelock.ErrPathChanged)
+	}
+
+	lock, err := AcquireRootLock(root)
+	if lock != nil {
+		_ = lock.Release()
+		t.Fatal("AcquireRootLock returned a lock for path-churn failure")
+	}
+	if err == nil {
+		t.Fatal("AcquireRootLock succeeded for path-churn failure")
+	}
+	if !errors.Is(err, filelock.ErrPathChanged) {
+		t.Fatalf("AcquireRootLock error = %v, want ErrPathChanged", err)
+	}
+	if !strings.Contains(err.Error(), "failed to acquire project lock") {
+		t.Fatalf("AcquireRootLock error = %v, want project-lock context", err)
 	}
 }
 
@@ -356,7 +383,7 @@ func TestAcquireRootLock_RevalidatesReplacedPath(t *testing.T) {
 	if err := lock.Release(); err != nil {
 		t.Fatalf("Release() failed: %v", err)
 	}
-	content, err := os.ReadFile(lockPath)
+	content, err := os.ReadFile(lockPath) //nolint:gosec // test-controlled lock path
 	if err != nil {
 		t.Fatalf("Release removed the replacement lock file: %v", err)
 	}

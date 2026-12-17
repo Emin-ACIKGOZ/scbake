@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -21,8 +22,13 @@ const (
 	lockFileExclusiveLock   = 0x00000002
 	lockFileFailImmediately = 0x00000001
 
+	errorAccessDenied     syscall.Errno = 5
 	errorSharingViolation syscall.Errno = 32
 	errorLockViolation    syscall.Errno = 33
+
+	windowsOpenRetryTimeout = 2 * time.Second
+	windowsOpenRetryInitial = 2 * time.Millisecond
+	windowsOpenRetryMax     = 20 * time.Millisecond
 )
 
 var (
@@ -39,10 +45,7 @@ func openLockFile(_, path string, _ os.FileMode) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode lock path %s: %w", path, err)
 	}
-	handle, err := syscall.CreateFile(
-		utf16Path, lockFileAccess, lockFileShareMode, nil,
-		syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0,
-	)
+	handle, err := createLockFileWithRetry(utf16Path)
 	if err != nil {
 		if isLockBusyError(err) {
 			return nil, ErrBusy
@@ -59,6 +62,29 @@ func openLockFile(_, path string, _ os.FileMode) (*os.File, error) {
 		return nil, fmt.Errorf("failed to lock %s: %w", path, err)
 	}
 	return f, nil
+}
+
+// createLockFileWithRetry opens the lock path, retrying transient
+// ERROR_ACCESS_DENIED caused by a releasing process that marked the old lock
+// path delete-pending while its handle is still open. A persistent ACL denial
+// still fails after the bounded retry window.
+func createLockFileWithRetry(utf16Path *uint16) (syscall.Handle, error) {
+	deadline := time.Now().Add(windowsOpenRetryTimeout)
+	delay := windowsOpenRetryInitial
+	for {
+		handle, err := syscall.CreateFile(
+			utf16Path, lockFileAccess, lockFileShareMode, nil,
+			syscall.OPEN_ALWAYS, syscall.FILE_ATTRIBUTE_NORMAL, 0,
+		)
+		if err == nil || !errors.Is(err, errorAccessDenied) || time.Now().After(deadline) {
+			return handle, err
+		}
+		time.Sleep(delay)
+		delay *= 2
+		if delay > windowsOpenRetryMax {
+			delay = windowsOpenRetryMax
+		}
+	}
 }
 
 // lockFileEx takes a non-blocking exclusive lock on one byte at offset zero.
@@ -98,25 +124,26 @@ func closeLockFile(f *os.File) error {
 	return errors.Join(callErr, f.Close())
 }
 
-// releaseLockFile unlocks and closes first, then removes the path, so the lock
-// is never left held if removal fails. The identity check runs while the handle
-// is still open, so a replaced path is not removed.
+// releaseLockFile unlinks the path while the lock is still held, then unlocks
+// and closes. Deleting while held marks the path delete-pending on Windows, so
+// another opener retries briefly instead of acquiring a lock that a stale
+// remove could then unlink; after close the path deletion completes. The
+// identity check runs while the handle is still open, so a replaced path is not
+// removed.
 func releaseLockFile(f *os.File, path string) error {
-	matches := lockPathMatches(f, path)
-	closeErr := closeLockFile(f)
 	var removeErr error
-	if matches {
+	if lockPathMatches(f, path) {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			removeErr = fmt.Errorf("failed to remove lock file %s: %w", path, err)
 		}
 	}
-	return errors.Join(closeErr, removeErr)
+	return errors.Join(removeErr, closeLockFile(f))
 }
 
 // isLockBusyError maps genuine lock contention to ErrBusy. ERROR_ACCESS_DENIED
 // is excluded on purpose: it also covers ACL and permission failures, which
-// must remain ordinary errors. A delete-pending lock can surface as
-// access-denied briefly; callers see that as a wrapped failure.
+// must remain ordinary errors. A delete-pending lock's access-denied is retried
+// inside createLockFileWithRetry before returning.
 func isLockBusyError(err error) bool {
 	return errors.Is(err, errorSharingViolation) ||
 		errors.Is(err, errorLockViolation)
