@@ -315,15 +315,19 @@ func (m *Manager) save() error {
 	if err != nil {
 		return fmt.Errorf("marshaling registry config: %w", util.SanitizeError(err))
 	}
-	if err := writeConfigFile(m.configPath, data, configFilePerm); err != nil {
-		return fmt.Errorf("writing registry config: %w", util.SanitizeError(err))
+	saveErr := writeConfigFile(m.configPath, data, configFilePerm)
+	if saveErr != nil {
+		var warning *DurabilityWarning
+		if !errors.As(saveErr, &warning) {
+			return fmt.Errorf("writing registry config: %w", util.SanitizeError(saveErr))
+		}
 	}
 	// Best effort: record the registry insertion order next to the cache for
 	// older binaries that predate config-derived membership and still read it.
 	// The current resolver ignores this file and follows the running process's
 	// configured order. If writing fails, the config change still succeeds.
 	_ = m.writeRegistryOrder()
-	return nil
+	return saveErr
 }
 
 const (
@@ -537,7 +541,9 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 	})
 	m.config = Config{Registries: registries}
 	if err := m.save(); err != nil {
-		m.config = previous
+		if !isDurabilityWarning(err) {
+			m.config = previous
+		}
 		return err
 	}
 	return nil
@@ -566,7 +572,9 @@ func (m *Manager) SetToken(name, token string) error {
 			registries[i].Token = token
 			m.config = Config{Registries: registries}
 			if err := m.save(); err != nil {
-				m.config = previous
+				if !isDurabilityWarning(err) {
+					m.config = previous
+				}
 				return err
 			}
 			return nil
@@ -602,9 +610,11 @@ func (m *Manager) Get(name string) *Registry {
 // and the combined error is returned. A staging or restore failure therefore
 // happens before the config change is durable and is reported as an error.
 //
-// Once the save has succeeded the removal is durable: a later failure to delete
-// the staged tree is reported as an *EvictionWarning, which callers may treat as
-// a successful removal because the next registry mutation retries the cleanup.
+// Once the replacement rename has succeeded the removal is durable: a directory
+// fsync failure is reported as a *DurabilityWarning and a later failure to delete
+// the staged tree is reported as an *EvictionWarning; callers may treat warning
+// errors as a successful removal because the change is committed. The next
+// registry mutation retries staged cleanup.
 func (m *Manager) Remove(name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -637,19 +647,45 @@ func (m *Manager) Remove(name string) error {
 	previous := m.config
 	m.config = Config{Registries: registries}
 
-	if err := m.save(); err != nil {
-		m.config = previous
-		if restoreErr := m.restoreRegistryCache(staged); restoreErr != nil {
-			return fmt.Errorf("%w; restoring cached templates for registry %q also failed: %v",
-				err, name, restoreErr)
-		}
-		return err
+	saveWarning := m.save()
+	if saveWarning != nil && !isDurabilityWarning(saveWarning) {
+		return m.rollbackFailedRemoval(saveWarning, previous, staged, name)
 	}
 
+	var evictionWarning error
 	if err := m.discardRegistryCache(staged); err != nil {
-		return &EvictionWarning{Registry: name, Path: staged.staging, Err: err}
+		evictionWarning = &EvictionWarning{Registry: name, Path: staged.staging, Err: err}
 	}
-	return nil
+	return combineRemovalWarnings(saveWarning, evictionWarning)
+}
+
+// isDurabilityWarning reports whether err is a committed-save warning that must
+// not trigger a rollback.
+func isDurabilityWarning(err error) bool {
+	var warning *DurabilityWarning
+	return errors.As(err, &warning)
+}
+
+// rollbackFailedRemoval restores the previous in-memory config and staged cache
+// after a save failure that occurred before the config was replaced.
+func (m *Manager) rollbackFailedRemoval(err error, previous Config, staged stagedRegistryCache, name string) error {
+	m.config = previous
+	if restoreErr := m.restoreRegistryCache(staged); restoreErr != nil {
+		return fmt.Errorf("%w; restoring cached templates for registry %q also failed: %v",
+			err, name, restoreErr)
+	}
+	return err
+}
+
+// combineRemovalWarnings joins committed-save and post-save cleanup warnings.
+func combineRemovalWarnings(saveWarning, evictionWarning error) error {
+	if saveWarning != nil && evictionWarning != nil {
+		return errors.Join(saveWarning, evictionWarning)
+	}
+	if saveWarning != nil {
+		return saveWarning
+	}
+	return evictionWarning
 }
 
 // evictionStagePrefix names the temporary sibling directory that holds a cache
