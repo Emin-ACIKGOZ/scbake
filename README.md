@@ -547,7 +547,12 @@ Recovery refuses to touch a transaction whose process is still running. Use
 `--discard` only when the backups are known to be unusable; it deletes the
 transaction directory without restoring files. An interrupted `new` is removed
 as a whole after a successful recovery, matching the command's handled-error
-cleanup.
+cleanup. Recovering a dead transaction also removes stale `scbake.toml.*.tmp`
+files left in the project root by a crashed manifest save; temps belonging to a
+live save are kept, and recovery stays read-only when no transaction exists.
+Owner liveness uses process start tokens on Linux; on Darwin, BSD, and Windows
+it is PID-only, so a recycled PID can delay cleanup of an orphaned temp (or
+journal recovery) until that process exits.
 
 
 ### Concurrent Runs and Exit 75
