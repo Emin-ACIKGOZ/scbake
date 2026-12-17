@@ -38,11 +38,12 @@ const maxSymlinkDepth = 255
 // Residual race (SCB-002): the path is validated as a string and re-resolved by
 // the operating system when the caller later opens it. A sufficiently fast
 // attacker who can replace a component between the check and the use can still
-// redirect the operation. Callers that write must additionally open the final
-// component with O_NOFOLLOW (see SafeOpenFile/SafeWriteFile), which rejects a
-// symlinked leaf and narrows the window, but fully closing it requires
-// directory-fd relative operations (openat2/os.Root), which are not available
-// here. The validated base root is therefore a trusted input.
+// redirect the operation. Callers that write must additionally run the write
+// preflight (see SafeOpenFile/SafeWriteFile/ValidateWriteTarget), which rejects
+// a symlinked leaf explicitly on every platform (and uses O_NOFOLLOW where
+// available), narrowing the window, but fully closing it requires directory-fd
+// relative operations (openat2/os.Root), which are not available here. The
+// validated base root is therefore a trusted input.
 func SafePath(baseDir, targetPath string) (string, error) {
 	if baseDir == "" {
 		return "", errors.New("base directory cannot be empty")
