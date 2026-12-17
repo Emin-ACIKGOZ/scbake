@@ -4,6 +4,16 @@ All notable changes to scbake are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.16.28] - 2026-12-17
+
+### Bug Fixes
+
+- **dry-run:** Make registry, pull, and overwrite previews truthful (#309)
+
+### Testing
+
+- **svelte:** Use fake npm for incidental integration tests (#307)
+
 ## [0.16.27] - 2026-12-12
 
 ### Bug Fixes
