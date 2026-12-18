@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"scbake/internal/manifest"
+	"scbake/internal/types"
 	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
 	"scbake/pkg/lang"
 	"scbake/pkg/templates"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -19,8 +21,8 @@ import (
 var listCmd = &cobra.Command{
 	Use:   "list [langs|templates|projects]",
 	Short: "List available resources or projects",
-	Long: `Lists available language packs, tooling templates,
-or the projects currently managed in this repository's ` + fileutil.ManifestFileName + `.`,
+	Long: `Lists available language packs, tooling templates with their discovery
+metadata, or the projects currently managed in this repository's ` + fileutil.ManifestFileName + `.`,
 	Args: cobra.ExactArgs(1),
 	Run: func(_ *cobra.Command, args []string) {
 		switch args[0] {
@@ -33,7 +35,11 @@ or the projects currently managed in this repository's ` + fileutil.ManifestFile
 		case "templates":
 			fmt.Println("Available Tooling Templates:")
 			for _, t := range templates.ListTemplates() {
-				fmt.Printf("  %s\n", t)
+				meta, err := templates.GetMetadata(t)
+				if err != nil {
+					continue
+				}
+				printTemplateListing(t, meta)
 			}
 
 		case "projects":
@@ -74,6 +80,31 @@ or the projects currently managed in this repository's ` + fileutil.ManifestFile
 			os.Exit(fileutil.ExitError)
 		}
 	},
+}
+
+// printTemplateListing prints one tooling template and its discovery metadata.
+// An empty supported languages list is displayed as "all" for language-agnostic
+// templates and custom handlers without metadata.
+func printTemplateListing(name string, meta types.TemplateMetadata) {
+	if meta.Description == "" {
+		fmt.Printf("  %s\n", util.Sanitize(name))
+	} else {
+		fmt.Printf("  %s - %s\n", util.Sanitize(name), util.Sanitize(meta.Description))
+	}
+	languages := "all"
+	if len(meta.SupportedLanguages) > 0 {
+		languages = strings.Join(meta.SupportedLanguages, ", ")
+	}
+	fmt.Printf("    supported languages: %s\n", util.Sanitize(languages))
+	if len(meta.RequiredBinaries) > 0 {
+		fmt.Printf("    required binaries: %s\n", util.Sanitize(strings.Join(meta.RequiredBinaries, ", ")))
+	}
+	if len(meta.RequiredFlags) > 0 {
+		fmt.Printf("    required flags: %s\n", util.Sanitize(strings.Join(meta.RequiredFlags, ", ")))
+	}
+	if len(meta.SetKeys) > 0 {
+		fmt.Printf("    set keys: %s\n", util.Sanitize(strings.Join(meta.SetKeys, ", ")))
+	}
 }
 
 // listCmd is registered on rootCmd in root.go's init to keep all
