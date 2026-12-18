@@ -161,7 +161,7 @@ func TestIssue273NestedTargetInheritsEnclosingProjectLanguage(t *testing.T) {
 
 // TestIssue273ApplySvelteLinterForceWarnsAndRuns verifies --force warns about
 // the incompatibility and still executes the template.
-func TestIssue273ApplySvelteLinterForceWarnsAndRuns(t *testing.T) {
+func TestIssue273ApplySvelteLinterForceWarnsAndRuns(t *testing.T) { //nolint:cyclop // forced-apply and subsequent-update regression
 	skipUnlessShellFixture(t)
 
 	work := t.TempDir()
@@ -192,8 +192,35 @@ func TestIssue273ApplySvelteLinterForceWarnsAndRuns(t *testing.T) {
 			t.Errorf("npm log missing %q:\n%s", want, data)
 		}
 	}
-	if _, statErr := os.Stat(filepath.Join(project, "eslint.config.js")); statErr != nil {
+	eslintConfig := filepath.Join(project, "eslint.config.js")
+	if _, statErr := os.Stat(eslintConfig); statErr != nil {
 		t.Errorf("forced apply did not write eslint.config.js: %v", statErr)
+	}
+
+	manifestData, readErr := os.ReadFile(filepath.Join(project, "scbake.toml")) //nolint:gosec // test-controlled temp path
+	if readErr != nil {
+		t.Fatalf("reading manifest after forced apply: %v", readErr)
+	}
+	if !strings.Contains(string(manifestData), `name = "svelte_linter"`) {
+		t.Errorf("forced apply did not record svelte_linter in the manifest:\n%s", manifestData)
+	}
+
+	out, err = runScbake(t, project, binDir, "update")
+	if err != nil {
+		t.Fatalf("update after forced apply failed: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "does not support target project language") {
+		t.Errorf("update re-ran the compatibility preflight:\n%s", out)
+	}
+	if _, statErr := os.Stat(eslintConfig); statErr != nil {
+		t.Errorf("update after forced apply lost eslint.config.js: %v", statErr)
+	}
+	afterUpdateLog, readErr := os.ReadFile(filepath.Clean(npmLog))
+	if readErr != nil {
+		t.Fatalf("reading npm log after update: %v", readErr)
+	}
+	if string(afterUpdateLog) != string(data) {
+		t.Errorf("update re-ran npm instead of reconciling managed files:\nbefore:\n%s\nafter:\n%s", data, afterUpdateLog)
 	}
 }
 

@@ -106,6 +106,39 @@ func TestGetMetadataUnknownAndCustomHandlers(t *testing.T) {
 	}
 }
 
+type predicateOverrideHandler struct {
+	meta types.TemplateMetadata
+}
+
+func (predicateOverrideHandler) GetTasks(string, string, string) ([]types.Task, error) {
+	return nil, nil
+}
+
+func (h predicateOverrideHandler) TemplateMetadata() types.TemplateMetadata {
+	return h.meta
+}
+
+func (predicateOverrideHandler) SupportsLanguage(language string) bool {
+	return language == "go"
+}
+
+// TestSupportsLanguagePredicateOverridesMetadata proves the handler-level
+// CompatibilityProvider predicate takes precedence over SupportedLanguages in
+// metadata when the two disagree.
+func TestSupportsLanguagePredicateOverridesMetadata(t *testing.T) {
+	const name = "compat-test-predicate-override"
+	registerTestHandler(t, name, predicateOverrideHandler{meta: types.TemplateMetadata{
+		SupportedLanguages: []string{"svelte"},
+	}})
+
+	if ok, err := SupportsLanguage(name, "go"); err != nil || !ok {
+		t.Errorf("SupportsLanguage(predicate override, go) = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := SupportsLanguage(name, "svelte"); err != nil || ok {
+		t.Errorf("SupportsLanguage(predicate override, svelte) = %v, %v; want false, nil", ok, err)
+	}
+}
+
 type metadataOnlyHandler struct {
 	meta types.TemplateMetadata
 }
