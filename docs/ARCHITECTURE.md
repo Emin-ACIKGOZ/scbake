@@ -63,6 +63,17 @@ may implement the optional `types.RegistryAwareHandler`
 the configured allowlist. The base `Handler` interfaces are unchanged, and
 handlers that only create `CreateTemplateTask` need not implement it.
 
+Tooling template handlers may optionally implement `templates.MetadataProvider`
+(description, supported languages, required binaries/flags, `--set` keys) for
+`list templates`, and `templates.CompatibilityProvider` for language
+compatibility. `new` and `apply` preflight selected templates against the
+selected `--lang` and manifest projects at or below the target before planning
+or creating transaction state; an incompatible selection fails unless
+`--force` is set, which warns on stderr and continues. Unknown compatibility
+(neither interface, empty `SupportedLanguages`, or a target with no known
+language) is allowed. `update` only reconciles recorded templates and skips
+this preflight so a previously forced template remains updatable.
+
 **Responsibility**: Given a project path, return a list of tasks to execute.
 
 **Examples**:

@@ -35,6 +35,9 @@ var metadata = types.TemplateMetadata{
 // TemplateMetadata implements templates.MetadataProvider.
 func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
 
+// SupportsLanguage implements templates.CompatibilityProvider.
+func (h *Handler) SupportsLanguage(language string) bool { return metadata.SupportsLanguage(language) }
+
 // GetTasks returns the plan to add ESLint configuration and dependencies for Svelte.
 func (h *Handler) GetTasks(_ string, _, _ string) ([]types.Task, error) {
 	seq, err := types.NewPrioritySequence(types.PrioLinter, types.MaxLinter)

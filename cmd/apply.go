@@ -29,7 +29,12 @@ var (
 var applyCmd = &cobra.Command{
 	Use:   "apply [--lang <lang>] [--with <template...>] [<path>]",
 	Short: "Apply a language pack or tooling template to a project",
-	Args:  cobra.MaximumNArgs(1),
+	Long: `Apply a language pack or tooling templates to an existing project.
+
+Templates that declare supported languages are checked against the target
+project's languages before any task runs. An incompatible selection fails
+unless --force is set, in which case scbake prints a warning and continues.`,
+	Args: cobra.MaximumNArgs(1),
 	PreRunE: func(*cobra.Command, []string) error {
 		return types.ValidateConflictStrategy(conflictStrategyFlag)
 	},

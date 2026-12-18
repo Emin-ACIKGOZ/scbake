@@ -110,22 +110,37 @@ interface) on the task. Built-in `CreateTemplateTask` already does.
 
 Tooling template handlers may also implement the optional
 `templates.MetadataProvider` interface to publish discovery metadata used by
-`scbake list templates`:
+`scbake list templates`, and the optional `templates.CompatibilityProvider`
+predicate used by the language preflight:
 
 ```go
-func (h *Handler) TemplateMetadata() types.TemplateMetadata {
-    return types.TemplateMetadata{
-        Description:        "Add a Python linter configuration",
-        SupportedLanguages: []string{"python"},
-        RequiredBinaries:   []string{"ruff"},
-        RequiredFlags:      []string{},
-        SetKeys:            []string{"line_length"},
-    }
+var metadata = types.TemplateMetadata{
+    Description:        "Add a Python linter configuration",
+    SupportedLanguages: []string{"python"},
+    RequiredBinaries:   []string{"ruff"},
+    SetKeys:            []string{"line_length"},
+}
+
+func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
+
+func (h *Handler) SupportsLanguage(language string) bool {
+    return metadata.SupportsLanguage(language)
 }
 ```
 
 Handlers that omit the interface remain listable without metadata and show
 `supported languages: all`.
+
+`scbake new` and `scbake apply` check language-specific templates against the
+selected `--lang` and the manifest projects at or below the target path before
+executing any task. A template is rejected only when the target has known
+languages and none of them are supported; `--force` prints a warning and
+continues. Handlers that implement neither interface, metadata with no
+`SupportedLanguages`, targets with no known project language, and custom or
+third-party templates with unknown compatibility are treated as compatible with
+every language. If a handler implements only `MetadataProvider`, compatibility
+is derived from `SupportedLanguages`; a `CompatibilityProvider` can override
+that decision explicitly.
 
 ### Step 4: Register Your Handler
 

@@ -66,18 +66,34 @@ type MetadataProvider interface {
 	TemplateMetadata() types.TemplateMetadata
 }
 
-// Compile-time guards: every built-in template must publish discovery metadata.
+// CompatibilityProvider is an optional predicate a Handler can implement to
+// declare which project languages it supports. Handlers that do not implement
+// it, or whose metadata does not restrict SupportedLanguages, are treated as
+// compatible with every language so custom and third-party templates are never
+// blocked by an unknown compatibility declaration.
+type CompatibilityProvider interface {
+	Handler
+	// SupportsLanguage reports whether the template can be applied to a
+	// project whose language is language. An empty language means unknown.
+	SupportsLanguage(language string) bool
+}
+
+// Compile-time guards: every built-in template must publish discovery metadata
+// and language-specific handlers must implement the compatibility predicate.
 var (
-	_ MetadataProvider = (*makefile.Handler)(nil)
-	_ MetadataProvider = (*cighub.Handler)(nil)
-	_ MetadataProvider = (*editorconfig.Handler)(nil)
-	_ MetadataProvider = (*golinter.Handler)(nil)
-	_ MetadataProvider = (*mavenlinter.Handler)(nil)
-	_ MetadataProvider = (*sveltelinter.Handler)(nil)
-	_ MetadataProvider = (*community.Handler)(nil)
-	_ MetadataProvider = (*compliance.Handler)(nil)
-	_ MetadataProvider = (*devcontainer.Handler)(nil)
-	_ MetadataProvider = (*git.Handler)(nil)
+	_ MetadataProvider      = (*makefile.Handler)(nil)
+	_ MetadataProvider      = (*cighub.Handler)(nil)
+	_ MetadataProvider      = (*editorconfig.Handler)(nil)
+	_ MetadataProvider      = (*golinter.Handler)(nil)
+	_ MetadataProvider      = (*mavenlinter.Handler)(nil)
+	_ MetadataProvider      = (*sveltelinter.Handler)(nil)
+	_ MetadataProvider      = (*community.Handler)(nil)
+	_ MetadataProvider      = (*compliance.Handler)(nil)
+	_ MetadataProvider      = (*devcontainer.Handler)(nil)
+	_ MetadataProvider      = (*git.Handler)(nil)
+	_ CompatibilityProvider = (*golinter.Handler)(nil)
+	_ CompatibilityProvider = (*mavenlinter.Handler)(nil)
+	_ CompatibilityProvider = (*sveltelinter.Handler)(nil)
 )
 
 var (
@@ -152,6 +168,29 @@ func GetMetadata(tmplName string) (types.TemplateMetadata, error) {
 		return mp.TemplateMetadata(), nil
 	}
 	return types.TemplateMetadata{}, nil
+}
+
+// SupportsLanguage reports whether tmplName can run in a project whose language
+// is language. A handler may implement CompatibilityProvider directly; otherwise
+// compatibility is derived from its MetadataProvider's SupportedLanguages.
+// Handlers without either interface, metadata without SupportedLanguages, and
+// an empty language are all treated as compatible (unknown compatibility is
+// allowed).
+func SupportsLanguage(tmplName, language string) (bool, error) {
+	handlersLock.RLock()
+	defer handlersLock.RUnlock()
+
+	h, ok := handlers[tmplName]
+	if !ok {
+		return false, fmt.Errorf("unknown template: %s", util.Sanitize(tmplName))
+	}
+	if cp, ok := h.(CompatibilityProvider); ok {
+		return cp.SupportsLanguage(language), nil
+	}
+	if mp, ok := h.(MetadataProvider); ok {
+		return mp.TemplateMetadata().SupportsLanguage(language), nil
+	}
+	return true, nil
 }
 
 // ListTemplates returns the sorted names of all supported templates.

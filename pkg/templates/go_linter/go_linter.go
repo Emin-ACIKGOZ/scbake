@@ -26,6 +26,9 @@ var metadata = types.TemplateMetadata{
 // TemplateMetadata implements templates.MetadataProvider.
 func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
 
+// SupportsLanguage implements templates.CompatibilityProvider.
+func (h *Handler) SupportsLanguage(language string) bool { return metadata.SupportsLanguage(language) }
+
 // GetTasks returns the plan to create the Go linter configuration file.
 func (h *Handler) GetTasks(_ string, _ string, _ string) ([]types.Task, error) {
 	return tasks.BuildTemplateTasks(templates, types.PrioLinter, types.MaxLinter,
