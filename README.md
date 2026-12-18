@@ -572,10 +572,11 @@ identity exits **1** before the directory exists, while a busy failure can leave
 that bootstrap residue for you to retry or remove.
 
 Read-only commands (`drift`, `list`, and template registry/cache commands) and
-every `--dry-run` run do not take the lock, so they remain usable while a writer
-is active. `drift` and `apply --dry-run` still refuse a tree with an interrupted
-transaction journal; `list` and template commands do not read project
-transaction state.
+every `--dry-run` run do not take the project lock, so they remain usable while
+a project writer is active. Template registry `add` and `remove` use a separate
+registry config lock described below. `drift` and `apply --dry-run` still refuse
+a tree with an interrupted transaction journal; `list` and template commands do
+not read project transaction state.
 
 The kernel releases the lock when the process exits, including a crash or
 `SIGKILL`; a leftover `.scbake/lock` file is harmless because the lock is kernel
@@ -612,6 +613,50 @@ scbake template registry list
 | `add <name> <url>` | Register a new template registry with optional auth token, default version, and archive subdirectory |
 | `remove <name>` | Remove a registered registry; delete its cached templates best-effort (leftover residue is retried) |
 | `list` | List all configured registries |
+
+Registry config mutations (`registry add`, `registry remove`, and the internal
+`SetToken` API) serialize across processes with an exclusive advisory lock on
+`registries.json.lock` beside the config file. A mutation reloads the latest
+config after taking the lock, so concurrent adds/removes do not overwrite each
+other, and waits up to a bounded timeout for the lock instead of failing fast.
+Saves write a temp file in the target directory, fsync it, and rename it over
+the config, so concurrent readers see either the old or the new complete JSON
+file on local filesystems. The containing directory is synced best-effort after
+the rename. On Windows, reads open with share-delete and replacement uses
+POSIX-semantics rename through os.Root so open readers keep the old complete
+file, with extended-length path handling and bounded retries for transient
+sharing/access errors.
+Lock files attempt to copy the existing config's group where permitted and apply
+the config's owner/group read-write permission bits explicitly rather than
+through umask, so group-shared configs remain usable.
+
+An existing config's mode and (where the OS permits) owner/group are preserved
+on the atomic replacement path. ACLs on the old inode are not copied to the
+replacement inode, so reapply ACLs after a save if you rely on them. A symlinked
+config is written through to its resolved target (including relative links and
+dangling links whose resolved target directory already exists) without replacing
+the symlink; a dangling link whose target directory is missing fails before
+writing. On platforms that report link counts (Unix-like systems), a config with
+multiple hard links is refused. On Unix-like systems, saving falls back to an
+in-place rewrite, which
+preserves the existing inode's mode, owner, group, and ACLs but is not atomic
+for concurrent readers, when the lock can be acquired beside the configured path
+(for example a symlink in a writable directory) and the resolved target
+directory is read-only, copying owner/group to a replacement file fails with a
+permission error (for example a non-owner group member updating a group-shared
+config), or renaming the replacement over the existing file fails with a
+permission error (for example in a sticky shared directory). A config in a read-only directory cannot create the sibling lock and
+fails before writing. On POSIX, lock files attempt to copy the config's
+group separately from the owner (which an unprivileged non-owner cannot change);
+transient lock permission errors while another member creates the lock are
+retried; if acquisition fails within the bounded lock timeout, the error reports
+the last acquisition failure. On Windows, releasing the lock removes the path
+while the handle is still held and concurrent openers retry the brief
+delete-pending access-denied window, avoiding an unlink-after-unlock race. This
+locking assumes a local filesystem with working OS advisory locks (for example
+not NFS/SMB) and does not coordinate with external writers that do not take
+`registries.json.lock`; a leftover lock file is harmless because the lock is
+kernel state.
 
 #### `template pull`: Cache Templates Locally
 

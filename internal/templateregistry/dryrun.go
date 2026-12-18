@@ -48,113 +48,93 @@ func (m *Manager) ValidateRemove(name string) error {
 }
 
 // validateConfigSave checks the deterministic filesystem conditions Save needs
-// without creating the config directory or touching registries.json.
+// without creating the config directory, lock file, or registries.json. Like a
+// real save, it resolves the configured parent in kernel order, validates the
+// sibling lock path, and follows a symlinked config to its resolved target
+// before validating the target file.
 func (m *Manager) validateConfigSave() error {
 	if m.configPath == "" {
 		return errors.New("registry config path is not configured")
 	}
-	dir := filepath.Dir(m.configPath)
-	dirExists, err := validateConfigDir(dir)
+	rawParent, base, err := splitConfigParent(m.configPath)
+	if err != nil {
+		return fmt.Errorf("writing registry config: %w", util.SanitizeError(err))
+	}
+	lockDir, err := validateConfigParent(rawParent)
 	if err != nil {
 		return fmt.Errorf("creating config dir: %w", util.SanitizeError(err))
 	}
-	if err := m.validateConfigFile(dir, dirExists); err != nil {
+	info, statErr := os.Stat(lockDir)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		// Missing parent components were validated as creatable; the lock and
+		// config files would be new entries in newly created owner directories.
+		return nil
+	}
+	if statErr != nil {
+		return fmt.Errorf("creating config dir: %w", util.SanitizeError(statErr))
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("creating config dir: %s is not a directory", util.Sanitize(lockDir))
+	}
+	if err := validateConfigLock(lockDir, base); err != nil {
+		return fmt.Errorf("acquiring registry config lock: %w", util.SanitizeError(err))
+	}
+	target, err := resolveConfigTarget(filepath.Join(lockDir, base))
+	if err != nil {
+		return fmt.Errorf("writing registry config: %w", util.SanitizeError(err))
+	}
+	if err := m.validateConfigFileAt(target); err != nil {
 		return fmt.Errorf("writing registry config: %w", util.SanitizeError(err))
 	}
 	return nil
 }
 
-// validateConfigDir checks that dir exists as a directory, or, when missing,
-// that MkdirAll can create it from a writable existing ancestor. It reports
-// whether dir already exists. It performs no creation.
-func validateConfigDir(dir string) (bool, error) {
-	info, err := os.Stat(dir)
-	if err == nil {
-		if !info.IsDir() {
-			return false, fmt.Errorf("%s is not a directory", dir)
-		}
-		return true, nil
+// validateConfigLock performs filelock.TryAcquire's side-effect-free path
+// preflight for the sibling lock file: an existing lock path must be a regular,
+// writable, non-symlink, single-link file; a missing lock path requires a
+// writable/searchable parent directory for O_CREATE. It never creates the lock
+// file.
+func validateConfigLock(dir, base string) error {
+	lockPath := filepath.Join(dir, base+".lock")
+	if err := fileutil.ValidateWriteTarget(dir, lockPath); err != nil {
+		return err
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return false, err
-	}
-	return false, checkDirCreatable(dir)
-}
-
-// checkDirCreatable walks from dir toward the filesystem root to find the
-// nearest existing ancestor and ensures the missing tail can be created. Each
-// component is checked with Lstat first so a dangling symlink, which os.Stat
-// reports as fs.ErrNotExist exactly like a missing path, is rejected the way
-// MkdirAll rejects it.
-func checkDirCreatable(dir string) error {
-	for current := dir; ; {
-		exists, err := checkDirComponent(current)
-		if err != nil {
-			return err
-		}
-		if exists {
-			return nil
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return fmt.Errorf("no existing parent directory for %s", dir)
-		}
-		current = parent
-	}
-}
-
-// checkDirComponent checks one path component while walking toward the root. It
-// reports whether the component exists as a writable directory, returns false
-// for a missing component, and rejects non-directories or dangling symlinks.
-func checkDirComponent(current string) (bool, error) {
-	info, err := os.Lstat(current)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		info, err = os.Stat(current)
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return false, fmt.Errorf("%s is a dangling symbolic link: %w", current, fs.ErrExist)
-			}
-			return false, fmt.Errorf("%s is a symbolic link that does not resolve to a directory: %w", current, err)
-		}
-	}
-	if !info.IsDir() {
-		return false, fmt.Errorf("%s is not a directory", current)
-	}
-	if err := checkDirWritable(current); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// validateConfigFile checks whether the real config write would pass its path
-// and permission preflight. An existing config file must be a regular writable
-// file that is safe to write; a missing one needs a writable config directory.
-func (m *Manager) validateConfigFile(dir string, dirExists bool) error {
-	_, err := os.Lstat(m.configPath)
+	_, err := os.Lstat(lockPath) // #nosec G703 -- side-effect-free check of validated lock path
 	switch {
 	case err == nil:
-		if err := fileutil.ValidateWriteTarget(dir, filepath.Base(m.configPath)); err != nil {
-			return err
-		}
-		// Opening without O_TRUNC checks write permission without changing
-		// the file's bytes or size.
-		f, openErr := os.OpenFile(m.configPath, os.O_WRONLY, 0)
+		f, openErr := os.OpenFile(lockPath, os.O_RDWR, 0) //nolint:gosec // validated sibling lock path
 		if openErr != nil {
 			return openErr
 		}
 		return f.Close()
 	case errors.Is(err, fs.ErrNotExist):
-		if !dirExists {
-			// validateConfigDir already checked the nearest existing ancestor.
-			return nil
-		}
 		return checkDirWritable(dir)
+	default:
+		return err
+	}
+}
+
+// validateConfigFileAt checks whether the real config write would pass its path
+// and permission preflight for the resolved config target. An existing target
+// must be a regular writable file that is safe to write; a missing one needs a
+// writable target directory.
+func (m *Manager) validateConfigFileAt(target string) error {
+	_, err := os.Lstat(target)
+	switch {
+	case err == nil:
+		dir := filepath.Dir(target)
+		if err := fileutil.ValidateWriteTarget(dir, filepath.Base(target)); err != nil {
+			return err
+		}
+		// Opening without O_TRUNC checks write permission without changing
+		// the file's bytes or size.
+		f, openErr := os.OpenFile(target, os.O_WRONLY, 0) //nolint:gosec // target is the resolved registry config path
+		if openErr != nil {
+			return openErr
+		}
+		return f.Close()
+	case errors.Is(err, fs.ErrNotExist):
+		return checkDirWritable(filepath.Dir(target))
 	default:
 		return err
 	}
