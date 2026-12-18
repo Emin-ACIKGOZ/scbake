@@ -291,8 +291,16 @@ func TestSIGKILLIsReportedAndRecovered(t *testing.T) {
 	}
 
 	output, err = runInDir(t, work, "recover", "demo")
+	if err == nil || !strings.Contains(output, "--force") {
+		t.Fatalf("recover without --force should refuse to delete the project root: err=%v output=%s", err, output)
+	}
+	if _, statErr := os.Stat(project); statErr != nil {
+		t.Fatalf("refused recover removed the bootstrapped project directory: %v", statErr)
+	}
+
+	output, err = runInDir(t, work, "recover", "--force", "demo")
 	if err != nil {
-		t.Fatalf("recover failed: %v\nOutput: %s", err, output)
+		t.Fatalf("recover --force failed: %v\nOutput: %s", err, output)
 	}
 	if !strings.Contains(output, "Recovered 1 interrupted transaction") {
 		t.Errorf("recover output = %q", output)
