@@ -7,12 +7,15 @@ package templateregistry
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"scbake/internal/util/filelock"
 )
 
 // allowPermissionInPlaceFallback is false outside Unix-like platforms.
 func allowPermissionInPlaceFallback() bool { return false }
+
+const configLockPermissionGrace = 0
 
 func readConfigFile(path string) ([]byte, error) {
 	return os.ReadFile(path) //nolint:gosec // path is the configured registry config path
@@ -31,6 +34,10 @@ func preserveConfigOwnership(_ *os.File, _ os.FileInfo) error {
 }
 
 func preserveLockOwnership(_ *filelock.Lock, _ os.FileInfo) {}
+
+func isConfigLockPermissionError(err error) bool {
+	return errors.Is(err, fs.ErrPermission)
+}
 
 func shouldRetryConfigLockError(err error, _ string) bool {
 	return errors.Is(err, filelock.ErrBusy)
