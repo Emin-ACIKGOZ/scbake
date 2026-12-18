@@ -650,14 +650,15 @@ permission error (for example in a sticky shared directory). A config in a read-
 fails before writing. On POSIX, lock files attempt to copy the config's
 group separately from the owner (which an unprivileged non-owner cannot change);
 transient lock permission errors while another member creates the lock are
-retried; if acquisition fails within the bounded lock timeout, the error reports
-the last acquisition failure. On Windows, releasing the lock removes the path
-while the handle is still held and concurrent openers retry the brief
-delete-pending access-denied window, avoiding an unlink-after-unlock race. This
-locking assumes a local filesystem with working OS advisory locks (for example
-not NFS/SMB) and does not coordinate with external writers that do not take
-`registries.json.lock`; a leftover lock file is harmless because the lock is
-kernel state.
+retried; persistent permission denials fail after a short grace period with the
+underlying permission error, while ordinary lock contention waits until the lock
+timeout and reports the last contention error. On Windows, releasing the lock
+removes the path while the handle is still held and concurrent openers retry
+the brief delete-pending access-denied window, avoiding an unlink-after-unlock
+race. This locking assumes a local filesystem with working OS advisory locks
+(for example not NFS/SMB) and does not coordinate with external writers that
+do not take `registries.json.lock`; a leftover lock file is harmless because
+the lock is kernel state.
 
 #### `template pull`: Cache Templates Locally
 

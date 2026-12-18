@@ -331,9 +331,6 @@ func (m *Manager) save() error {
 }
 
 const (
-	// configLockTimeout bounds how long a registry mutation waits for another
-	// process to finish its load-mutate-save critical section.
-	configLockTimeout = 10 * time.Second
 	// configLockPollInitial and configLockPollMax bound the wait backoff
 	// between lock attempts while another process holds the config lock.
 	configLockPollInitial = 2 * time.Millisecond
@@ -342,6 +339,11 @@ const (
 	// lock file modes from an existing config's permissions.
 	configSharedPermMask os.FileMode = 0o660
 )
+
+// configLockTimeout bounds how long a registry mutation waits for another
+// process to finish its load-mutate-save critical section. It is a variable so
+// tests can shorten the contention wait.
+var configLockTimeout = 10 * time.Second
 
 // registryLockState returns the existing config's metadata (nil when absent)
 // and the lock file mode to use for that config.
@@ -394,6 +396,7 @@ func (m *Manager) lockConfig() (*filelock.Lock, error) {
 	}
 	deadline := time.Now().Add(configLockTimeout)
 	delay := configLockPollInitial
+	var permissionSince time.Time
 	for {
 		lock, acquireErr := filelock.TryAcquire(dir, lockPath, perm, prepare)
 		if acquireErr == nil {
@@ -407,13 +410,33 @@ func (m *Manager) lockConfig() (*filelock.Lock, error) {
 		if !shouldRetryConfigLockError(acquireErr, lockPath) {
 			return nil, fmt.Errorf("acquiring registry config lock: %w", util.SanitizeError(acquireErr))
 		}
-		if !time.Now().Before(deadline) {
+		now := time.Now()
+		if !now.Before(deadline) {
 			return nil, fmt.Errorf("timed out waiting for registry config lock %s: %w",
+				util.Sanitize(lockPath), util.SanitizeError(acquireErr))
+		}
+		if persistentLockPermission(acquireErr, &permissionSince, now) {
+			return nil, fmt.Errorf("acquiring registry config lock %s: %w",
 				util.Sanitize(lockPath), util.SanitizeError(acquireErr))
 		}
 		time.Sleep(delay)
 		delay = nextLockPollDelay(delay)
 	}
+}
+
+// persistentLockPermission tracks how long a permission failure has persisted
+// and reports when the grace period has elapsed so a permanent denial fails
+// with its underlying cause instead of waiting for the full lock timeout.
+func persistentLockPermission(err error, since *time.Time, now time.Time) bool {
+	if configLockPermissionGrace <= 0 || !isConfigLockPermissionError(err) {
+		*since = time.Time{}
+		return false
+	}
+	if since.IsZero() {
+		*since = now
+		return false
+	}
+	return now.Sub(*since) >= configLockPermissionGrace
 }
 
 // nextLockPollDelay doubles delay up to configLockPollMax.
