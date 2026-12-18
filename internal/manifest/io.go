@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"scbake/internal/proc"
 	"scbake/internal/types"
+	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
 	"strings"
 	"sync"
@@ -270,7 +272,7 @@ func writeAndCloseManifestFile(f *os.File, m *types.Manifest) (time.Time, error)
 // checkManifestConflict detects if the manifest file has been modified by another process.
 // Returns error if a conflict is detected.
 func checkManifestConflict(manifestPath string) error {
-	info, statErr := os.Stat(manifestPath)
+	info, statErr := os.Stat(manifestPath) //nolint:gosec // manifestPath is containment-checked by fileutil.SafePath at the caller
 	if statErr != nil {
 		// File doesn't exist - no conflict can occur
 		if os.IsNotExist(statErr) {
@@ -295,18 +297,75 @@ func checkManifestConflict(manifestPath string) error {
 	return nil
 }
 
+// renameManifest is the atomic rename that publishes a saved manifest. It is a
+// variable only so tests can inject a delay or failure between temp creation
+// and rename.
+var renameManifest = os.Rename
+
 // Save atomically writes the manifest to scbake.toml in the specified root path.
 // It writes to a temporary file first, syncs, then renames to ensure data integrity.
 // Implements optimistic locking: detects if file was modified by another process.
 func Save(m *types.Manifest, rootPath string) error {
+	return SaveWithTempDir(m, rootPath, "")
+}
+
+// SaveWithTempDir is Save, but creates the temporary manifest under tempDir
+// instead of next to the manifest. Passing the active transaction's private
+// directory makes the temporary file transaction-owned: a crash before the
+// rename is rolled back or discarded along with the transaction directory
+// instead of leaving an orphan in the project root. An empty tempDir preserves
+// Save's behavior of creating the temp beside scbake.toml.
+func SaveWithTempDir(m *types.Manifest, rootPath, tempDir string) error {
 	if err := validateManifestUTF8(m); err != nil {
 		return fmt.Errorf("refusing to save manifest: %w", err)
 	}
-	return saveManifest(m, rootPath)
+	return saveManifest(m, rootPath, tempDir)
+}
+
+// resolveManifestTempParent returns the directory where the manifest temp file
+// should be created, validating an explicit tempDir against the project root.
+func resolveManifestTempParent(rootPath, finalPath, tempDir string) (string, error) {
+	if tempDir == "" {
+		return filepath.Dir(finalPath), nil
+	}
+	safeTempDir, err := fileutil.SafePath(rootPath, tempDir)
+	if err != nil {
+		return "", fmt.Errorf("invalid manifest temp directory: %w", util.SanitizeError(err))
+	}
+	info, err := os.Stat(safeTempDir) //nolint:gosec // safeTempDir is containment-checked by fileutil.SafePath
+	if err != nil {
+		return "", fmt.Errorf("failed to inspect manifest temp directory %s: %w",
+			util.Sanitize(safeTempDir), util.SanitizeError(err))
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("invalid manifest temp directory %s: not a directory", util.Sanitize(safeTempDir))
+	}
+	return safeTempDir, nil
+}
+
+// cleanupFailedManifestTemp closes and removes a temp manifest after a failed
+// save, reporting best-effort cleanup warnings without masking the save error.
+func cleanupFailedManifestTemp(f *os.File, tempPath string) {
+	var cleanupErrors []error
+
+	// Best effort close to ensure handle release
+	if closeErr := f.Close(); closeErr != nil {
+		cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to close temp file: %w", closeErr))
+	}
+
+	// Remove garbage temp file
+	if removeErr := os.Remove(tempPath); removeErr != nil { //nolint:gosec // tempPath is created by os.CreateTemp under the validated temp parent
+		cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to remove temp file: %w", removeErr))
+	}
+
+	// Log cleanup errors but don't overwrite original error
+	if len(cleanupErrors) > 0 {
+		fmt.Fprintf(os.Stderr, "⚠️  Cleanup warnings during manifest save: %v\n", errors.Join(cleanupErrors...))
+	}
 }
 
 // saveManifest performs the atomic write after the manifest has been validated.
-func saveManifest(m *types.Manifest, rootPath string) (err error) {
+func saveManifest(m *types.Manifest, rootPath, tempDir string) (err error) {
 	finalPath, err := fileutil.SafePath(rootPath, fileutil.ManifestFileName)
 	if err != nil {
 		return fmt.Errorf("invalid manifest path: %w", err)
@@ -316,10 +375,15 @@ func saveManifest(m *types.Manifest, rootPath string) (err error) {
 		return err
 	}
 
+	tempParent, err := resolveManifestTempParent(rootPath, finalPath, tempDir)
+	if err != nil {
+		return err
+	}
+
 	// Create the temp file under a random name reserved exclusively (O_EXCL) so
 	// an existing file is never reused; os.CreateTemp uses 0600, matching
 	// fileutil.PrivateFilePerms.
-	f, err := os.CreateTemp(filepath.Dir(finalPath), fileutil.ManifestFileName+".*.tmp")
+	f, err := os.CreateTemp(tempParent, fileutil.ManifestTempNamePattern(os.Getpid(), proc.StartToken(os.Getpid())))
 	if err != nil {
 		return fmt.Errorf("failed to create temp manifest: %w", err)
 	}
@@ -329,22 +393,7 @@ func saveManifest(m *types.Manifest, rootPath string) (err error) {
 	// We only act if there is an error, preventing double-close on success paths.
 	defer func() {
 		if err != nil {
-			var cleanupErrors []error
-
-			// Best effort close to ensure handle release
-			if closeErr := f.Close(); closeErr != nil {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to close temp file: %w", closeErr))
-			}
-
-			// Remove garbage temp file
-			if removeErr := os.Remove(tempPath); removeErr != nil {
-				cleanupErrors = append(cleanupErrors, fmt.Errorf("failed to remove temp file: %w", removeErr))
-			}
-
-			// Log cleanup errors but don't overwrite original error
-			if len(cleanupErrors) > 0 {
-				fmt.Fprintf(os.Stderr, "⚠️  Cleanup warnings during manifest save: %v\n", errors.Join(cleanupErrors...))
-			}
+			cleanupFailedManifestTemp(f, tempPath)
 		}
 	}()
 
@@ -355,7 +404,7 @@ func saveManifest(m *types.Manifest, rootPath string) (err error) {
 
 	// Atomic rename
 	// Note: Directory fsync is skipped here as it's generally excessive for CLI tools.
-	if renameErr := os.Rename(tempPath, finalPath); renameErr != nil {
+	if renameErr := renameManifest(tempPath, finalPath); renameErr != nil {
 		return fmt.Errorf("failed to replace manifest file: %w", renameErr)
 	}
 

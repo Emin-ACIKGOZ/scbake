@@ -135,9 +135,14 @@ process termination cannot run deferred cleanup, so every tracked mutation is
 recorded in an fsynced `.scbake/tmp/tx-*/journal.jsonl` before it happens. The next `apply`, `update`,
 or `drift` reports a dead owner's uncommitted journal instead of reporting the
 tree clean, and `scbake recover` replays it to restore backups and remove
-verified created paths. This protects against process crashes; it is not a
-power-loss durability guarantee. External commands are tracked only when their
-outputs are predicted.
+verified created paths. Manifest saves put their temp file inside the active
+transaction directory, and recovery sweeps dead root manifest temps only while
+recovering an actual dead uncommitted transaction; a temp owned by a live save
+is never removed. Owner liveness uses process start tokens on Linux and falls
+back to PID-only on Darwin, BSD, and Windows, where a recycled PID can delay
+cleanup of journal or manifest-temp residue until that process exits. This
+protects against process crashes; it is not a power-loss durability guarantee.
+External commands are tracked only when their outputs are predicted.
 
 Rollback covers declared project files and declared manifests, not tool-managed
 build state. `Track` backs up an existing regular file but treats an existing
