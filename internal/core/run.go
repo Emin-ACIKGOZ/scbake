@@ -755,8 +755,12 @@ func persistManifestState(
 		return fmt.Errorf("failed to track manifest file: %w", err)
 	}
 
-	if err := manifest.Save(m, rootPath); err != nil {
-		return fmt.Errorf("manifest save failed: %w", err)
+	tempDir, err := tx.TempDir()
+	if err != nil {
+		return fmt.Errorf("failed to prepare manifest temp directory: %w", util.SanitizeError(err))
+	}
+	if err := manifest.SaveWithTempDir(m, rootPath, tempDir); err != nil {
+		return fmt.Errorf("manifest save failed: %w", util.SanitizeError(err))
 	}
 
 	snapshotManifestContent(tx, manifestPath)

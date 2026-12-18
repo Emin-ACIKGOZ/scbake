@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
 	"strings"
 	"time"
@@ -381,6 +382,88 @@ func sweepTransactionEntry(tmpDir string, entry os.DirEntry, cutoff time.Time) {
 	_ = os.RemoveAll(dir)
 }
 
+// sweepOrphanManifestTemps removes dead manifest save temp files left in the
+// project root by a crash during Save. It is called only while recovering dead
+// transactions under the project lock, after liveness and cancellation checks,
+// and before the transaction directories are consumed so a sweep failure or
+// cancellation leaves a retryable pending transaction. Temps whose embedded
+// owner identity (PID plus start token where available) is still alive belong
+// to a live save and are never removed; a live transaction's save writes its
+// temp inside the transaction directory, which this sweep never touches.
+// Platforms without a start token (Darwin, BSD, Windows) fall back to PID-only
+// liveness, matching journal recovery, so a recycled PID can retain an orphan
+// until that process exits.
+func sweepOrphanManifestTemps(ctx context.Context, rootPath string) error {
+	entries, err := readProjectRootEntries(ctx, rootPath)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := sweepManifestTempEntry(ctx, rootPath, entry); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// readProjectRootEntries lists the project root, treating a missing root as
+// an empty directory.
+func readProjectRootEntries(ctx context.Context, rootPath string) ([]os.DirEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(rootPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to inspect project root for orphan manifest temp files: %w", util.SanitizeError(err))
+	}
+	return entries, nil
+}
+
+// sweepManifestTempEntry removes one dead manifest temp entry if applicable.
+func sweepManifestTempEntry(ctx context.Context, rootPath string, entry os.DirEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !isOrphanManifestTemp(entry.Name()) {
+		return nil
+	}
+	return removeOrphanManifestTemp(rootPath, entry)
+}
+
+// isOrphanManifestTemp reports whether name is a manifest temp with no live
+// owner identity.
+func isOrphanManifestTemp(name string) bool {
+	if !fileutil.IsManifestTempName(name) {
+		return false
+	}
+	pid, ownerStart, owned := fileutil.ManifestTempOwner(name)
+	return !owned || !processAlive(pid, ownerStart)
+}
+
+// removeOrphanManifestTemp removes one regular orphan manifest temp file.
+func removeOrphanManifestTemp(rootPath string, entry os.DirEntry) error {
+	info, err := entry.Info()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("failed to inspect orphan manifest temp file %s: %w",
+			util.Sanitize(filepath.Join(rootPath, entry.Name())), util.SanitizeError(err))
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	path := filepath.Join(rootPath, entry.Name())
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove orphan manifest temp file %s: %w",
+			util.Sanitize(path), util.SanitizeError(err))
+	}
+	return nil
+}
+
 // readTransactionJournal parses one journal file. It fails closed on malformed
 // lines so recovery never guesses at a path.
 func readTransactionJournal(dir string) (*transactionJournal, error) {
@@ -653,21 +736,47 @@ func CanonicalRoot(rootPath string) (string, error) {
 // one while checking the context between directories. release is called before
 // the staged bootstrap root is deleted so Windows can remove the lock file.
 func recoverPendingTransactions(ctx context.Context, rootPath string, release func() error) (int, error) {
-	pending, err := ListPendingContext(ctx, rootPath)
+	pending, err := pendingTransactionsForRecovery(ctx, rootPath)
 	if err != nil {
 		return 0, err
 	}
 
-	// Check liveness before mutating anything so a live run cannot be touched.
-	for _, p := range pending {
-		if err := ctx.Err(); err != nil {
+	// Sweep before consuming transaction directories so a sweep failure or
+	// cancellation leaves the pending journal for a retry.
+	if len(pending) > 0 {
+		if err := sweepOrphanManifestTemps(ctx, rootPath); err != nil {
 			return 0, err
-		}
-		if p.Alive {
-			return 0, fmt.Errorf("transaction in %s is still running (pid %d)", p.Dir, p.PID)
 		}
 	}
 
+	return recoverTransactionDirs(ctx, rootPath, pending, release)
+}
+
+// pendingTransactionsForRecovery lists pending transactions and refuses any
+// live owner before recovery mutates the project.
+func pendingTransactionsForRecovery(ctx context.Context, rootPath string) ([]PendingTransaction, error) {
+	pending, err := ListPendingContext(ctx, rootPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pending {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if p.Alive {
+			return nil, fmt.Errorf("transaction in %s is still running (pid %d)", p.Dir, p.PID)
+		}
+	}
+	return pending, nil
+}
+
+// recoverTransactionDirs recovers validated dead transactions one at a time.
+func recoverTransactionDirs(
+	ctx context.Context,
+	rootPath string,
+	pending []PendingTransaction,
+	release func() error,
+) (int, error) {
 	recovered := 0
 	for _, p := range pending {
 		if err := ctx.Err(); err != nil {
@@ -678,7 +787,6 @@ func recoverPendingTransactions(ctx context.Context, rootPath string, release fu
 		}
 		recovered++
 	}
-
 	if err := ctx.Err(); err != nil {
 		return recovered, err
 	}
@@ -697,6 +805,13 @@ func discardTransactions(ctx context.Context, rootPath string) (int, error) {
 	if err := refuseLiveTransactions(ctx, dirs); err != nil {
 		return 0, err
 	}
+	if hasDeadUncommittedTransaction(dirs) {
+		// Sweep before consuming the directories so a failure or cancellation
+		// leaves the pending transaction available for retry.
+		if err := sweepOrphanManifestTemps(ctx, rootPath); err != nil {
+			return 0, err
+		}
+	}
 
 	for i, dir := range dirs {
 		if err := ctx.Err(); err != nil {
@@ -711,6 +826,19 @@ func discardTransactions(ctx context.Context, rootPath string) (int, error) {
 		return len(dirs), err
 	}
 	return len(dirs), nil
+}
+
+// hasDeadUncommittedTransaction reports whether dirs contains a readable
+// uncommitted journal whose owner is gone. It gates the manifest temp sweep so
+// malformed or committed-only residue does not authorize deleting root temps.
+func hasDeadUncommittedTransaction(dirs []string) bool {
+	for _, dir := range dirs {
+		journal, err := readTransactionJournal(dir)
+		if err == nil && !journal.Committed && !processAlive(journal.PID, journal.OwnerStart) {
+			return true
+		}
+	}
+	return false
 }
 
 // refuseLiveTransactions fails when any readable journal names a live owner.

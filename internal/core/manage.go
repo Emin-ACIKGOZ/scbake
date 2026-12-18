@@ -179,7 +179,11 @@ func applyManage(root string, updated *types.Manifest, actions []manageAction) e
 	if err := tx.Track(manifestPath); err != nil {
 		return fmt.Errorf("failed to track manifest file: %w", util.SanitizeError(err))
 	}
-	if err := manifest.Save(updated, root); err != nil {
+	tempDir, err := tx.TempDir()
+	if err != nil {
+		return fmt.Errorf("failed to prepare manifest temp directory: %w", util.SanitizeError(err))
+	}
+	if err := manifest.SaveWithTempDir(updated, root, tempDir); err != nil {
 		return fmt.Errorf("manifest save failed: %w", util.SanitizeError(err))
 	}
 	snapshotManifestContent(tx, manifestPath)
