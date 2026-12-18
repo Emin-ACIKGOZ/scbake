@@ -627,7 +627,7 @@ func removeAllContained(base, target string) error {
 	if err := ensureStrictlyWithin(base, target); err != nil {
 		return err
 	}
-	return os.RemoveAll(target)
+	return os.RemoveAll(target) // #nosec G703 -- cache entry derived from validated cache root and name
 }
 
 // removeContained is removeAllContained for a single file.
@@ -635,7 +635,7 @@ func removeContained(base, target string) error {
 	if err := ensureStrictlyWithin(base, target); err != nil {
 		return err
 	}
-	return os.Remove(target)
+	return os.Remove(target) // #nosec G703 -- cache entry derived from validated cache root and name
 }
 
 func promoteSubdirectory(tmpDir, subdirectory string) string {
