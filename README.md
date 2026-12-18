@@ -621,11 +621,12 @@ config after taking the lock, so concurrent adds/removes do not overwrite each
 other, and waits up to a bounded timeout for the lock instead of failing fast.
 Saves write a temp file in the target directory, fsync it, and rename it over
 the config, so concurrent readers see either the old or the new complete JSON
-file on local filesystems. The containing directory is synced best-effort after
-the rename. On Windows, reads open with share-delete and replacement uses
-POSIX-semantics rename through os.Root so open readers keep the old complete
-file, with extended-length path handling and bounded retries for transient
-sharing/access errors.
+file on local filesystems. If fsyncing the config directory fails after the
+rename, the mutation completes with a durability warning instead of rolling back
+a change that is already visible. On Windows, reads open with share-delete and
+replacement uses POSIX-semantics rename through os.Root so open readers keep the
+old complete file, with extended-length path handling and bounded retries for
+transient sharing/access errors.
 Lock files attempt to copy the existing config's group where permitted and apply
 the config's owner/group read-write permission bits explicitly rather than
 through umask, so group-shared configs remain usable.

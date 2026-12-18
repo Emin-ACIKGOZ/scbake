@@ -74,7 +74,9 @@ The --token flag stores the token in the config file; use the env var to avoid t
 			return nil
 		}
 		if err := m.Add(args[0], args[1], registryAddToken, registryAddVersion, registryAddSubdirectory); err != nil {
-			return err
+			if !reportRegistryWarnings(err) {
+				return err
+			}
 		}
 		msg := fmt.Sprintf("Added registry %q (%s)", args[0], templateregistry.RedactURL(args[1]))
 		if registryAddVersion != "" {
@@ -105,18 +107,61 @@ var registryRemoveCmd = &cobra.Command{
 			return nil
 		}
 		if err := m.Remove(args[0]); err != nil {
-			// An EvictionWarning means the config change is already durable and
-			// only the staged cache cleanup failed; the next registry mutation
-			// retries it, so report a warning and keep the success exit status.
-			var warning *templateregistry.EvictionWarning
-			if !errors.As(err, &warning) {
+			// DurabilityWarning and EvictionWarning mean the config change is
+			// already committed; report them as warnings and keep success exit.
+			if !reportRegistryWarnings(err) {
 				return err
 			}
-			fmt.Fprintf(os.Stderr, "Warning: %v\n", warning)
 		}
 		fmt.Printf("Removed registry %q\n", args[0])
 		return nil
 	},
+}
+
+// reportRegistryWarnings prints committed-mutation warnings and reports whether
+// err consists solely of those warnings (including joined or wrapped warnings).
+// Any non-warning error component makes it return false so callers propagate an
+// ordinary failure instead of treating it as success.
+func reportRegistryWarnings(err error) bool {
+	warnings, allWarnings := collectRegistryWarnings(err)
+	for _, warning := range warnings {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", warning)
+	}
+	return allWarnings
+}
+
+// collectRegistryWarnings recursively classifies err into recognized
+// committed-mutation warnings. Warning values are terminal leaves and are not
+// unwrapped into their underlying filesystem errors.
+func collectRegistryWarnings(err error) (warnings []error, allWarnings bool) {
+	if err == nil {
+		return nil, false
+	}
+	switch warning := err.(type) {
+	case *templateregistry.DurabilityWarning:
+		return []error{warning}, true
+	case *templateregistry.EvictionWarning:
+		return []error{warning}, true
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		children := multi.Unwrap()
+		if len(children) == 0 {
+			return nil, false
+		}
+		allWarnings = true
+		for _, child := range children {
+			childWarnings, childOK := collectRegistryWarnings(child)
+			warnings = append(warnings, childWarnings...)
+			if !childOK {
+				allWarnings = false
+			}
+		}
+		return warnings, allWarnings
+	}
+	if single, ok := err.(interface{ Unwrap() error }); ok {
+		return collectRegistryWarnings(single.Unwrap())
+	}
+	return nil, false
 }
 
 var registryListCmd = &cobra.Command{
