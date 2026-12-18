@@ -7,6 +7,7 @@ package transaction
 
 import (
 	"errors"
+	"scbake/internal/util/filelock"
 	"testing"
 )
 
@@ -20,21 +21,7 @@ func TestAcquireRootLockUnsupported(t *testing.T) {
 		_ = lock.Release()
 		t.Fatal("AcquireRootLock returned a lock on an unsupported platform")
 	}
-	if !errors.Is(err, errLockUnsupported) {
-		t.Fatalf("AcquireRootLock error = %v, want errLockUnsupported", err)
-	}
-}
-
-// TestLockPlatformHelpersUnsupported covers the helper surface directly so the
-// build-tagged fallback is compiled and exercised on unsupported platforms.
-func TestLockPlatformHelpersUnsupported(t *testing.T) {
-	if _, err := acquireLockFile("", ""); !errors.Is(err, errLockUnsupported) {
-		t.Errorf("acquireLockFile error = %v, want errLockUnsupported", err)
-	}
-	if err := closeLockFile(nil); !errors.Is(err, errLockUnsupported) {
-		t.Errorf("closeLockFile error = %v, want errLockUnsupported", err)
-	}
-	if err := releaseLockFile(nil, ""); !errors.Is(err, errLockUnsupported) {
-		t.Errorf("releaseLockFile error = %v, want errLockUnsupported", err)
+	if !errors.Is(err, filelock.ErrUnsupported) {
+		t.Fatalf("AcquireRootLock error = %v, want filelock.ErrUnsupported", err)
 	}
 }

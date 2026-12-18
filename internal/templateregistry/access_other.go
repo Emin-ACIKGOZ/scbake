@@ -14,7 +14,7 @@ const dirWriteBits os.FileMode = 0o222
 // checkDirWritable is a best-effort read-only check on platforms without POSIX
 // access(2); the real write still reports the native permission error.
 func checkDirWritable(dir string) error {
-	info, err := os.Stat(dir)
+	info, err := os.Stat(dir) // #nosec G703 -- registry/cache paths are derived from validated config names
 	if err != nil {
 		return err
 	}

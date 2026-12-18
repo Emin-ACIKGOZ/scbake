@@ -294,6 +294,12 @@ func SafeReadFile(baseDir, targetPath string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
+// HardlinkCount returns the number of hard links referring to the file
+// described by info. ok is false on platforms that cannot report a link count.
+func HardlinkCount(info os.FileInfo) (uint64, bool) {
+	return hardlinkCount(info)
+}
+
 // SafeOpenFile validates targetPath containment inside baseDir then opens the
 // file without following a symlinked final component. Non-regular files are
 // rejected before opening, so a read or write never blocks on a FIFO. Writes
