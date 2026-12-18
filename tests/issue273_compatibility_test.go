@@ -121,6 +121,44 @@ func TestIssue273UnknownCompatibilityAllowedForTemplateOnlyProject(t *testing.T)
 	}
 }
 
+// TestIssue273NestedTargetInheritsEnclosingProjectLanguage is the nested-target
+// regression for #273: a subdirectory below a recorded Go project must inherit
+// that project's language instead of bypassing the compatibility gate.
+func TestIssue273NestedTargetInheritsEnclosingProjectLanguage(t *testing.T) {
+	skipUnlessShellFixture(t)
+
+	work := t.TempDir()
+	binDir := installLoggingNpm(t, work)
+	npmLog := filepath.Join(work, "nested-npm.log")
+	t.Setenv("NPM_LOG", npmLog)
+
+	if out, err := runScbake(t, work, binDir, "new", "goapp", "--lang", "go", "--with", "git"); err != nil {
+		t.Fatalf("preparing go project: %v\n%s", err, out)
+	}
+	project := filepath.Join(work, "goapp")
+	if err := os.Mkdir(filepath.Join(project, "sub"), 0o750); err != nil {
+		t.Fatalf("creating nested target: %v", err)
+	}
+
+	out, err := runScbake(t, project, binDir, "apply", "--with", "svelte_linter", "sub")
+	if err == nil {
+		t.Fatalf("apply --with svelte_linter to a nested Go target succeeded:\n%s", out)
+	}
+	for _, want := range []string{"svelte_linter", "go", "svelte", "--force"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("error output missing %q:\n%s", want, out)
+		}
+	}
+	if _, statErr := os.Stat(npmLog); !os.IsNotExist(statErr) {
+		data, _ := os.ReadFile(filepath.Clean(npmLog))
+		t.Errorf("incompatible nested apply invoked npm: %q", string(data))
+	}
+	if _, statErr := os.Stat(filepath.Join(project, "sub", "eslint.config.js")); !os.IsNotExist(statErr) {
+		t.Errorf("incompatible nested apply wrote eslint.config.js (stat err: %v)", statErr)
+	}
+	assertNoScaffoldResidue(t, project)
+}
+
 // TestIssue273ApplySvelteLinterForceWarnsAndRuns verifies --force warns about
 // the incompatibility and still executes the template.
 func TestIssue273ApplySvelteLinterForceWarnsAndRuns(t *testing.T) {

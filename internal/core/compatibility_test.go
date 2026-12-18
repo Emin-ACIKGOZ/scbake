@@ -141,6 +141,39 @@ func TestTargetProjectLanguages(t *testing.T) {
 	}
 }
 
+// TestTargetProjectLanguagesEnclosingFallback verifies a nested target inside a
+// recorded manifest project inherits the deepest enclosing project's language
+// when no project matches at or below the target.
+func TestTargetProjectLanguagesEnclosingFallback(t *testing.T) {
+	m := &types.Manifest{
+		Projects: []types.Project{
+			{Name: "root", Path: ".", Language: "go"},
+			{Name: "api", Path: "services/api", Language: "spring"},
+			{Name: "web", Path: "apps/web", Language: "svelte"},
+		},
+	}
+	cases := []struct {
+		name        string
+		rc          RunContext
+		projectPath string
+		want        []string
+	}{
+		{name: "nested below root project", rc: RunContext{}, projectPath: "docs", want: []string{"go"}},
+		{name: "deepest enclosing project wins", rc: RunContext{}, projectPath: "services/api/sub", want: []string{"spring"}},
+		{name: "explicit lang preserved with fallback", rc: RunContext{LangFlag: "rust"}, projectPath: "services/api/sub", want: []string{"rust", "spring"}},
+		{name: "exact project does not inherit enclosing root", rc: RunContext{}, projectPath: "apps/web", want: []string{"svelte"}},
+		{name: "root target includes all projects", rc: RunContext{}, projectPath: ".", want: []string{"go", "spring", "svelte"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := targetProjectLanguages(tc.rc, m, tc.projectPath)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("targetProjectLanguages = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 type noMetadataTestHandler struct{}
 
 func (noMetadataTestHandler) GetTasks(string, string, string) ([]types.Task, error) {

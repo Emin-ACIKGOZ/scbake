@@ -124,19 +124,26 @@ func (c templateConflict) String() string {
 
 // targetProjectLanguages returns the sorted, deduplicated languages relevant to
 // projectPath: an explicitly selected --lang plus manifest projects at or below
-// the target path. Invalid manifest entries are skipped so the normal manifest
-// validation reports them.
+// the target path. When no manifest project matches at or below the target, the
+// deepest enclosing project (including a root project at ".") supplies the
+// language for a nested target inside it. Invalid manifest entries are skipped
+// so the normal manifest validation reports them.
 func targetProjectLanguages(rc RunContext, m *types.Manifest, projectPath string) []string {
 	languages := make([]string, 0)
 	if rc.LangFlag != "" {
 		languages = append(languages, rc.LangFlag)
 	}
 	if m != nil {
+		matched := false
 		for _, project := range m.Projects {
 			if !projectInTarget(project, projectPath) {
 				continue
 			}
 			languages = append(languages, project.Language)
+			matched = true
+		}
+		if !matched {
+			languages = append(languages, enclosingProjectLanguages(m.Projects, projectPath)...)
 		}
 	}
 	return normalizeLanguages(languages)
@@ -146,16 +153,65 @@ func targetProjectLanguages(rc RunContext, m *types.Manifest, projectPath string
 // covers every project in the manifest; a scoped target covers its own project
 // and any nested projects.
 func projectInTarget(project types.Project, targetPath string) bool {
-	if project.Language == "" || validateProjectLanguage(project.Language) != nil {
-		return false
-	}
-	if validateProjectPath(project.Path) != nil {
+	if !validManifestProject(project) {
 		return false
 	}
 	if targetPath == "." {
 		return true
 	}
 	return project.Path == targetPath || strings.HasPrefix(project.Path, targetPath+"/")
+}
+
+// enclosingProjectLanguages returns the languages of the deepest valid manifest
+// project whose path is an ancestor of targetPath (including "."). Multiple
+// projects at the same deepest path all contribute.
+func enclosingProjectLanguages(projects []types.Project, targetPath string) []string {
+	if targetPath == "." {
+		return nil
+	}
+	deepest := -1
+	var languages []string
+	for _, project := range projects {
+		if !validManifestProject(project) || !projectPathContains(project.Path, targetPath) {
+			continue
+		}
+		depth := projectPathDepth(project.Path)
+		switch {
+		case depth > deepest:
+			deepest = depth
+			languages = []string{project.Language}
+		case depth == deepest:
+			languages = append(languages, project.Language)
+		}
+	}
+	return languages
+}
+
+// projectPathContains reports whether parentPath is an ancestor of targetPath.
+// The root project path "." is an ancestor of every target.
+func projectPathContains(parentPath, targetPath string) bool {
+	if parentPath == "." {
+		return true
+	}
+	return strings.HasPrefix(targetPath, parentPath+"/")
+}
+
+// projectPathDepth returns the number of path segments, with "." at depth 0.
+func projectPathDepth(projectPath string) int {
+	if projectPath == "." {
+		return 0
+	}
+	return strings.Count(projectPath, "/") + 1
+}
+
+// validManifestProject reports whether a manifest entry has safe path and
+// language fields that compatibility checks can trust. Invalid entries are left
+// for normal manifest validation to report.
+func validManifestProject(project types.Project) bool {
+	if project.Language == "" || validateProjectLanguage(project.Language) != nil {
+		return false
+	}
+	return validateProjectPath(project.Path) == nil
 }
 
 // normalizeLanguages removes empty entries and sorts/deduplicates the result so

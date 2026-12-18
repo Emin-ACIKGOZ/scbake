@@ -133,14 +133,17 @@ Handlers that omit the interface remain listable without metadata and show
 
 `scbake new` and `scbake apply` check language-specific templates against the
 selected `--lang` and the manifest projects at or below the target path before
-executing any task. A template is rejected only when the target has known
-languages and none of them are supported; `--force` prints a warning and
-continues. Handlers that implement neither interface, metadata with no
-`SupportedLanguages`, targets with no known project language, and custom or
-third-party templates with unknown compatibility are treated as compatible with
-every language. If a handler implements only `MetadataProvider`, compatibility
-is derived from `SupportedLanguages`; a `CompatibilityProvider` can override
-that decision explicitly.
+executing any task; when a nested target has no matching project, the deepest
+enclosing manifest project (including a root project at `.`) supplies its
+language. A template is rejected only when the target has known languages and
+none of them are supported; `--force` prints a warning and continues. Handlers
+that implement neither interface, metadata with no `SupportedLanguages`,
+targets with no known project language, and custom or third-party templates
+with unknown compatibility are treated as compatible with every language. If a
+handler implements only `MetadataProvider`, compatibility is derived from
+`SupportedLanguages`; a `CompatibilityProvider` can override that decision
+explicitly. `update` only reconciles recorded templates and skips this
+preflight, so a template applied with `--force` remains updatable.
 
 ### Step 4: Register Your Handler
 
