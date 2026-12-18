@@ -4,6 +4,12 @@ All notable changes to scbake are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.16.32] - 2026-12-18
+
+### Bug Fixes
+
+- **registry:** Fail persistent lock permission errors with cause (#313)
+
 ## [0.16.31] - 2026-12-18
 
 ### Bug Fixes
