@@ -612,6 +612,123 @@ func TestIssue256ConfigPathSymlinkDotDotCreatesResolvedParent(t *testing.T) {
 	assertNoConfigResidue(t, filepath.Dir(resolvedConfig))
 }
 
+// TestIssue256DirSyncFailureIsNonRollbackWarning verifies a directory-sync
+// failure after the replacement rename is reported as a committed warning and
+// does not roll back Add, SetToken, or Remove state, while still updating the
+// best-effort legacy order file.
+//
+//nolint:cyclop // add/token/remove warning paths and persistence assertions
+func TestIssue256DirSyncFailureIsNonRollbackWarning(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	cacheDir := filepath.Join(dir, "cache")
+	seed := NewManagerWithPaths(configPath, cacheDir)
+	if err := seed.Add("alpha", "https://example.com/a", "", "", ""); err != nil {
+		t.Fatalf("seed Add: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(cacheDir, "alpha"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "alpha", "marker"), []byte("cached"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalSync := syncConfigDirAfterRename
+	t.Cleanup(func() { syncConfigDirAfterRename = originalSync })
+	syncConfigDirAfterRename = func(string) error { return errors.New("simulated directory sync failure") }
+
+	m := NewManagerWithPaths(configPath, cacheDir)
+	err := m.Add("beta", "https://example.com/b", "", "", "")
+	var warning *DurabilityWarning
+	if !errors.As(err, &warning) {
+		t.Fatalf("Add error = %v, want DurabilityWarning", err)
+	}
+	if len(m.List()) != 2 {
+		t.Fatalf("Add rolled back in-memory config: got %d registries", len(m.List()))
+	}
+	reloaded := NewManagerWithPaths(configPath, cacheDir)
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("reload after warning: %v", err)
+	}
+	if len(reloaded.List()) != 2 {
+		t.Fatalf("Add was not persisted: got %d registries", len(reloaded.List()))
+	}
+	if order := readRegistryOrder(cacheDir); len(order) != 2 || order[0] != "alpha" || order[1] != "beta" {
+		t.Fatalf("legacy order after warning Add = %v, want [alpha beta]", order)
+	}
+
+	err = m.SetToken("beta", "secret-token")
+	if !errors.As(err, &warning) {
+		t.Fatalf("SetToken error = %v, want DurabilityWarning", err)
+	}
+	if got := m.Get("beta"); got == nil || got.Token != "secret-token" {
+		t.Fatalf("SetToken rolled back in-memory config: %+v", got)
+	}
+	if err := reloaded.load(); err != nil {
+		t.Fatalf("reload after token warning: %v", err)
+	}
+	if got := reloaded.Get("beta"); got == nil || got.Token != "secret-token" {
+		t.Fatalf("SetToken was not persisted: %+v", got)
+	}
+
+	err = m.Remove("alpha")
+	if !errors.As(err, &warning) {
+		t.Fatalf("Remove error = %v, want DurabilityWarning", err)
+	}
+	if len(m.List()) != 1 || m.List()[0].Name != "beta" {
+		t.Fatalf("Remove rolled back in-memory config: %+v", m.List())
+	}
+	if _, statErr := os.Stat(filepath.Join(cacheDir, "alpha")); !os.IsNotExist(statErr) {
+		t.Errorf("removed registry cache was restored after committed warning: %v", statErr)
+	}
+	if order := readRegistryOrder(cacheDir); len(order) != 1 || order[0] != "beta" {
+		t.Fatalf("legacy order after warning Remove = %v, want [beta]", order)
+	}
+	disk, err := readConfigFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(disk), `"alpha"`) || !strings.Contains(string(disk), `"beta"`) {
+		t.Fatalf("disk config after warning did not keep beta/remove alpha: %s", disk)
+	}
+	assertNoConfigResidue(t, dir)
+}
+
+// TestIssue256DirSyncAndEvictionWarningsCombine verifies a committed durability
+// warning plus a post-save cache cleanup failure returns both warning types
+// while the in-memory and persisted removal state remains committed.
+func TestIssue256DirSyncAndEvictionWarningsCombine(t *testing.T) {
+	edge138RequireWritableChmod(t)
+	configPath, cacheDir, m, _ := edge138ReadOnlyLiveCacheFixture(t)
+
+	originalSync := syncConfigDirAfterRename
+	t.Cleanup(func() { syncConfigDirAfterRename = originalSync })
+	syncConfigDirAfterRename = func(string) error { return errors.New("simulated directory sync failure") }
+
+	err := m.Remove("team")
+	var durability *DurabilityWarning
+	var eviction *EvictionWarning
+	if !errors.As(err, &durability) {
+		t.Fatalf("Remove error = %v, want DurabilityWarning", err)
+	}
+	if !errors.As(err, &eviction) {
+		t.Fatalf("Remove error = %v, want EvictionWarning", err)
+	}
+	if got := m.List(); len(got) != 1 || got[0].Name != "other" {
+		t.Fatalf("in-memory config after combined warnings = %v, want [other]", got)
+	}
+	reloaded := NewManagerWithPaths(configPath, cacheDir)
+	if loadErr := reloaded.load(); loadErr != nil {
+		t.Fatalf("reload after combined warnings: %v", loadErr)
+	}
+	if got := reloaded.List(); len(got) != 1 || got[0].Name != "other" {
+		t.Fatalf("persisted config after combined warnings = %v, want [other]", got)
+	}
+	if order := readRegistryOrder(cacheDir); len(order) != 1 || order[0] != "other" {
+		t.Fatalf("legacy order after combined warnings = %v, want [other]", order)
+	}
+}
+
 // TestIssue256DanglingSymlinkMissingTargetDirFails pins the documented boundary:
 // a dangling symlink whose resolved target directory does not exist fails
 // without replacing the symlink or writing a config.

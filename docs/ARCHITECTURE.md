@@ -462,13 +462,18 @@ ReadTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, registri
   detail derived from the registry name, URL, version, and subdirectory (the
   token is excluded so a token rotation does not invalidate recovery); it makes
   the staged tree attributable to exactly one configured registry.
-  - If staging fails, nothing is changed. If saving fails, the in-memory config
-    and the staged cache path are restored and the save error is returned. If
-    that restore also fails, a combined error is returned and the attributable
-    residue is repaired by the next sweep.
-  - Once the save succeeds the removal is durable: if only the final cleanup
-    fails, `remove` prints a warning to stderr, still reports success, and exits
-    zero. The next sweep retries the cleanup.
+  - If staging fails, nothing is changed. If saving fails before the config
+    replacement rename, the in-memory config and the staged cache path are
+    restored and the save error is returned. If that restore also fails, a
+    combined error is returned and the attributable residue is repaired by the
+    next sweep.
+  - Once the replacement rename succeeds the removal is committed. If the
+    post-rename directory fsync fails, the mutation is reported as a durability
+    warning (the visible change may not survive a crash) without rolling back
+    the config or staged cache; if final cache cleanup also fails, an eviction
+    warning is combined with it. In either warning case `remove` prints warnings
+    to stderr, still reports success, and exits zero; the next sweep retries
+    staged cleanup.
   - Every `add` and `remove` (and the internal `Manager.SetToken` API) starts by
     sweeping the cache root,
     before it mutates anything. A staged root is restored only when its key still
