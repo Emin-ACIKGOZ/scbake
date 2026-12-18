@@ -24,11 +24,12 @@ const maxConfigSymlinkDepth = 255
 // that preserves the existing inode's metadata.
 var errConfigOwnershipUnavailable = errors.New("config ownership could not be preserved")
 
-// preserveConfigOwnershipFn and replaceConfigFileFn are variables so tests can
-// force post-open filesystem failures.
+// preserveConfigOwnershipFn, replaceConfigFileFn, and syncConfigDirAfterRename
+// are variables so tests can force post-open filesystem failures.
 var (
 	preserveConfigOwnershipFn = preserveConfigOwnership
 	replaceConfigFileFn       = replaceConfigFile
+	syncConfigDirAfterRename  = syncConfigDir
 )
 
 // absoluteConfigPath makes path absolute without lexically cleaning it, so a
@@ -255,6 +256,28 @@ func requireConfigDir(path, rawParent string) error {
 	return nil
 }
 
+// DurabilityWarning reports that the registry config change was committed
+// (the replacement rename succeeded) but fsyncing the containing directory
+// failed, so the change may not survive a crash. Callers must not roll back
+// the committed change; CLI callers may report it as a warning.
+type DurabilityWarning struct {
+	// Path is the persisted config target whose directory sync failed.
+	Path string
+	// Err is the underlying directory-sync failure.
+	Err error
+}
+
+// Error describes the committed but not fully synced config change.
+func (w *DurabilityWarning) Error() string {
+	return fmt.Sprintf(
+		"registry config %s was updated, but syncing its directory failed: %v; the change may not survive a crash",
+		util.Sanitize(w.Path), util.SanitizeError(w.Err),
+	)
+}
+
+// Unwrap returns the underlying sync error.
+func (w *DurabilityWarning) Unwrap() error { return w.Err }
+
 // resolveConfigTarget follows a config path's symlink chain to the file that
 // should actually be replaced, without replacing the symlink itself. Relative
 // symlink targets are resolved against the real containing directory (the
@@ -376,9 +399,8 @@ func writeResolvedConfig(target string, data []byte, defaultPerm os.FileMode) er
 	return writeConfigViaTemp(target, data, oldInfo, exists, perm)
 }
 
-// writeConfigViaTemp performs the atomic temp-file write. The directory fsync
-// after rename is best-effort and errors are ignored so callers never roll back
-// a replacement that is already visible.
+// writeConfigViaTemp performs the atomic temp-file write and reports a
+// durability warning when the post-rename directory fsync fails.
 func writeConfigViaTemp(target string, data []byte, oldInfo os.FileInfo, exists bool, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-*")
 	if err != nil {
@@ -397,7 +419,9 @@ func writeConfigViaTemp(target string, data []byte, oldInfo os.FileInfo, exists 
 	if err := replaceConfigFileFn(tmpName, target); err != nil {
 		return tempWriteFallback(target, data, canFallbackInPlace(exists, err, fs.ErrPermission), err)
 	}
-	_ = syncConfigDir(filepath.Dir(target))
+	if err := syncConfigDirAfterRename(filepath.Dir(target)); err != nil {
+		return &DurabilityWarning{Path: target, Err: err}
+	}
 	return nil
 }
 
