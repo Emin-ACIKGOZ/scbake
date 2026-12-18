@@ -157,6 +157,103 @@ func TestIssue256LockOwnershipChangesGroupOnly(t *testing.T) {
 	}
 }
 
+// TestIssue256LockConfigPersistentPermissionFailsBoundedWithCause verifies a
+// permanently inaccessible lock file fails after the short permission grace
+// period instead of waiting for the full lock timeout, while preserving the
+// underlying permission cause in the returned error.
+//
+//nolint:cyclop // setup, bounded-failure timing, and cause assertions
+func TestIssue256LockConfigPersistentPermissionFailsBoundedWithCause(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permission bits")
+	}
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	if err := os.WriteFile(configPath, []byte(`{"registries":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(configPath, 0o660); err != nil { //nolint:gosec // group-shared mode under test
+		t.Fatal(err)
+	}
+	lockPath := configPath + ".lock"
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lockPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(lockPath, 0o600) })
+
+	m := NewManagerWithPaths(configPath, "")
+	start := time.Now()
+	lock, err := m.lockConfig()
+	elapsed := time.Since(start)
+	if lock != nil {
+		_ = lock.Release()
+		t.Fatal("lockConfig returned a lock for a persistent permission failure")
+	}
+	if err == nil {
+		t.Fatal("lockConfig succeeded on a persistently inaccessible lock file")
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("lockConfig error = %v, want permission cause", err)
+	}
+	if !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("lockConfig error = %v, want underlying permission message", err)
+	}
+	if elapsed >= configLockTimeout/2 {
+		t.Fatalf("persistent permission failure took %s; want bounded well below %s", elapsed, configLockTimeout)
+	}
+}
+
+// TestIssue256LockConfigTimeoutWaitsAndReportsContention verifies ordinary
+// contention waits for the bounded timeout and reports the last acquisition
+// error rather than failing before the timeout or losing the cause.
+func TestIssue256LockConfigTimeoutWaitsAndReportsContention(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "registries.json")
+	seed := NewManagerWithPaths(configPath, "")
+	if err := seed.Add("seed", "https://example.com/seed", "", "", ""); err != nil {
+		t.Fatalf("seed Add: %v", err)
+	}
+
+	holder := NewManagerWithPaths(configPath, "")
+	held, err := holder.lockConfig()
+	if err != nil {
+		t.Fatalf("holder lockConfig: %v", err)
+	}
+	defer func() { _ = held.Release() }()
+
+	originalTimeout := configLockTimeout
+	t.Cleanup(func() { configLockTimeout = originalTimeout })
+	const testTimeout = 150 * time.Millisecond
+	configLockTimeout = testTimeout
+
+	contender := NewManagerWithPaths(configPath, "")
+	start := time.Now()
+	lock, err := contender.lockConfig()
+	elapsed := time.Since(start)
+	if lock != nil {
+		_ = lock.Release()
+		t.Fatal("contender acquired the lock held by another manager")
+	}
+	if err == nil {
+		t.Fatal("contender succeeded while lock was held")
+	}
+	if !errors.Is(err, filelock.ErrBusy) {
+		t.Fatalf("timeout error = %v, want wrapped ErrBusy contention cause", err)
+	}
+	if !strings.Contains(err.Error(), "timed out waiting for registry config lock") {
+		t.Fatalf("timeout error = %v, want timeout context", err)
+	}
+	if elapsed < testTimeout {
+		t.Fatalf("contender returned after %s, before timeout %s", elapsed, testTimeout)
+	}
+	if elapsed >= 5*time.Second {
+		t.Fatalf("contender timeout took %s, want bounded wait", elapsed)
+	}
+}
+
 // TestIssue256RenamePermissionFailureFallsBackInPlace verifies a permission
 // error from renaming the temp file over an existing config (as in a sticky
 // shared directory) falls back to preserving the writable inode in place.

@@ -30,6 +30,10 @@ const (
 	windowsErrorUnableToMoveReplacement2 syscall.Errno = 1177
 	windowsErrorBusy                     syscall.Errno = 170
 
+	// configLockPermissionGrace leaves Windows delete-pending access-denied
+	// retries active until the caller's lock timeout.
+	configLockPermissionGrace = 0
+
 	configRetryTimeout = 2 * time.Second
 	configRetryInitial = 2 * time.Millisecond
 	configRetryMax     = 20 * time.Millisecond
@@ -145,6 +149,15 @@ func preserveConfigOwnership(_ *os.File, _ os.FileInfo) error {
 // preserveLockOwnership is a no-op on Windows; the lock file inherits ACLs from
 // its directory and keeps the permissions applied by filelock.
 func preserveLockOwnership(_ *filelock.Lock, _ os.FileInfo) {}
+
+// isConfigLockPermissionError reports whether err is an access/permission
+// denial on Windows.
+func isConfigLockPermissionError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) ||
+		errors.Is(err, windowsErrorAccessDenied) ||
+		errors.Is(err, windowsErrorSharingViolation) ||
+		errors.Is(err, windowsErrorLockViolation)
+}
 
 // shouldRetryConfigLockError treats ErrBusy and permission/access errors as
 // transient on Windows: a releasing process marks the lock path delete-pending
