@@ -83,17 +83,22 @@ Every release publishes, alongside the binaries and `SHA256SUMS`:
 - `SHA256SUMS.sigstore.json` — a keyless [Sigstore](https://www.sigstore.dev/)
   signature over `SHA256SUMS`, produced by cosign in the release workflow.
 - `scbake_<version>_<os>_<arch>.sbom.json` — an SPDX SBOM (generated with Syft).
-- SLSA build provenance attestations (verified with `gh`).
+- SLSA build provenance attestations (verified with `gh`) for every published
+  asset: the binaries, SBOMs, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, and
+  `install.sh`.
 
 `install.sh` verifies the signature automatically when
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) is on your
 `PATH`; set `SCBAKE_REQUIRE_SIGNATURE=1` to make a release without a verifiable
 signature abort the install.
 
-To verify by hand (cosign and GNU `sha256sum`/`shasum`):
+To verify by hand (cosign and GNU `sha256sum`/`shasum`). The commands fail
+fast on the first failed check:
 
 ```bash
-TAG=<tag>   # e.g. v0.5.22
+(
+set -euo pipefail
+TAG=vX.Y.Z   # replace with the release tag, e.g. v0.5.22
 BASE="https://github.com/Emin-ACIKGOZ/scbake/releases/download/${TAG}"
 
 curl -fsSL -O "${BASE}/SHA256SUMS"
@@ -110,13 +115,32 @@ cosign verify-blob \
 # 2. Only then check the artifact hash.
 curl -fsSL -O "${BASE}/scbake-linux-amd64"
 sha256sum --check --ignore-missing SHA256SUMS
+)
 ```
 
-Verify build provenance with the GitHub CLI:
+Verify build provenance with the GitHub CLI. Releases are built and verified
+in a draft before publication; the workflow verifies every attested asset with
+`--source-digest`, and the same pin can be applied by hand. For automatic
+releases the provenance source digest is the release tag commit; for a
+manual tag re-release it is the workflow run's `GITHUB_SHA` on `master`, not
+the older tag commit (see [RELEASING.md](../.github/RELEASING.md#re-releasing-an-existing-tag)):
 
 ```bash
-gh attestation verify scbake-linux-amd64 --repo Emin-ACIKGOZ/scbake
+(
+set -euo pipefail
+TAG=vX.Y.Z
+REPO=Emin-ACIKGOZ/scbake
+SOURCE_DIGEST="${SOURCE_DIGEST:?set SOURCE_DIGEST to the tag commit or manual re-release workflow run commit}"
+gh attestation verify scbake-linux-amd64 --repo "${REPO}" \
+  --signer-workflow "${REPO}/.github/workflows/release.yml" \
+  --source-ref refs/heads/master \
+  --source-digest "${SOURCE_DIGEST}"
+)
 ```
+
+Repeat for each binary, SBOM, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, and
+`install.sh`. See [RELEASING.md](../.github/RELEASING.md#verifying-a-published-release)
+for the full command list.
 
 ## Alternative: Go Install (from a local clone)
 
