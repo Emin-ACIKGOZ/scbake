@@ -55,7 +55,7 @@ func TestNewDryRunSuccessMessage(t *testing.T) {
 func writeEditorconfigManifest(t *testing.T, root string) {
 	t.Helper()
 
-	const manifest = `scbake_version = "v1.0.0"
+	const manifest = `scbake_version = "v0.3.0"
 
 [[templates]]
 name = "editorconfig"

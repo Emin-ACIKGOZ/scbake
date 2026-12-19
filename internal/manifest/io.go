@@ -191,7 +191,10 @@ func LoadWithOptions(startPath string, opts DiscoveryOptions) (*types.Manifest, 
 
 	var m types.Manifest
 	if _, err := toml.Decode(string(data), &m); err != nil {
-		return nil, "", fmt.Errorf("failed to decode manifest: %w", err)
+		return nil, "", &manifestDecodeError{
+			detail: sanitizeBounded(err.Error(), maxDecodeDetailBytes),
+			err:    err,
+		}
 	}
 
 	// An existing but empty (or version-less) manifest decodes to an empty
@@ -199,6 +202,10 @@ func LoadWithOptions(startPath string, opts DiscoveryOptions) (*types.Manifest, 
 	// version, matching the absent-file behavior.
 	if m.SbakeVersion == "" {
 		m.SbakeVersion = DefaultSbakeVersion
+	}
+
+	if err := validateSchemaVersion(m.SbakeVersion); err != nil {
+		return nil, "", err
 	}
 
 	if err := validateManifestSources(&m); err != nil {
