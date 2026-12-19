@@ -60,6 +60,9 @@ The --token flag stores the token in the config file; use the env var to avoid t
 			return err
 		}
 		if dryRun {
+			if err := templateregistry.ValidateVersion(registryAddVersion); err != nil {
+				return util.SanitizeError(fmt.Errorf("invalid registry version: %w", err))
+			}
 			if err := m.ValidateAdd(args[0], registryAddSubdirectory); err != nil {
 				return util.SanitizeError(err)
 			}
@@ -80,10 +83,10 @@ The --token flag stores the token in the config file; use the env var to avoid t
 		}
 		msg := fmt.Sprintf("Added registry %q (%s)", args[0], templateregistry.RedactURL(args[1]))
 		if registryAddVersion != "" {
-			msg += fmt.Sprintf(" [version: %s]", registryAddVersion)
+			msg += fmt.Sprintf(" [version: %s]", util.Sanitize(registryAddVersion))
 		}
 		if registryAddSubdirectory != "" {
-			msg += fmt.Sprintf(" [subdir: %s]", registryAddSubdirectory)
+			msg += fmt.Sprintf(" [subdir: %s]", util.Sanitize(registryAddSubdirectory))
 		}
 		fmt.Println(msg)
 		return nil
@@ -182,15 +185,15 @@ var registryListCmd = &cobra.Command{
 		for _, r := range registries {
 			extra := ""
 			if r.Version != "" {
-				extra += " version=" + r.Version
+				extra += " version=" + util.Sanitize(r.Version)
 			}
 			if r.Subdirectory != "" {
-				extra += " subdir=" + r.Subdirectory
+				extra += " subdir=" + util.Sanitize(r.Subdirectory)
 			}
 			if r.Token != "" {
 				extra += " [token set]"
 			}
-			fmt.Printf("  %s (%s)%s\n", r.Name, templateregistry.RedactURL(r.URL), extra)
+			fmt.Printf("  %s (%s)%s\n", util.Sanitize(r.Name), templateregistry.RedactURL(r.URL), extra)
 		}
 		return nil
 	},

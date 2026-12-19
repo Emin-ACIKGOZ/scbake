@@ -315,6 +315,8 @@ func TestValidateName(t *testing.T) {
 		`C:\abs`,
 		"../evil",
 		"bad\x00name",
+		"bad\xffname",
+		string([]byte{0xff}),
 		"bad\nname",
 		"colon:name",
 		"CON",

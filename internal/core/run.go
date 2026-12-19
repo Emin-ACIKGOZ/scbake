@@ -14,6 +14,7 @@ import (
 	"scbake/internal/filesystem/transaction"
 	"scbake/internal/manifest"
 	"scbake/internal/preflight"
+	"scbake/internal/provenance"
 	"scbake/internal/schema"
 	"scbake/internal/types"
 	"scbake/internal/util"
@@ -913,6 +914,10 @@ func validateTemplateFields(templates []types.Template) error {
 		if !utf8.ValidString(templates[i].Path) {
 			return fmt.Errorf("template path %q is not valid UTF-8", templates[i].Path)
 		}
+		if err := provenance.Validate(templates[i].Source); err != nil {
+			return fmt.Errorf("template %q has an invalid source %q: %w",
+				templates[i].Name, util.Sanitize(templates[i].Source), err)
+		}
 	}
 	return nil
 }
@@ -944,6 +949,9 @@ func validateProject(p types.Project) error {
 	}
 	if err := validateProjectLanguage(p.Language); err != nil {
 		return fmt.Errorf("project %q has an invalid language %q: %w", p.Name, p.Language, err)
+	}
+	if err := provenance.Validate(p.Source); err != nil {
+		return fmt.Errorf("project %q has an invalid source %q: %w", p.Name, util.Sanitize(p.Source), err)
 	}
 	return nil
 }

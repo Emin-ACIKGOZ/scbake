@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"scbake/internal/proc"
+	"scbake/internal/provenance"
 	"scbake/internal/types"
 	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
@@ -200,6 +201,10 @@ func LoadWithOptions(startPath string, opts DiscoveryOptions) (*types.Manifest, 
 		m.SbakeVersion = DefaultSbakeVersion
 	}
 
+	if err := validateManifestSources(&m); err != nil {
+		return nil, "", fmt.Errorf("invalid manifest: %w", err)
+	}
+
 	normalizeRecordedPaths(&m, rootPath)
 
 	// Record the modification time for conflict detection during Save()
@@ -319,7 +324,31 @@ func SaveWithTempDir(m *types.Manifest, rootPath, tempDir string) error {
 	if err := validateManifestUTF8(m); err != nil {
 		return fmt.Errorf("refusing to save manifest: %w", err)
 	}
+	if err := validateManifestSources(m); err != nil {
+		return fmt.Errorf("refusing to save manifest: %w", err)
+	}
 	return saveManifest(m, rootPath, tempDir)
+}
+
+// validateManifestSources rejects malformed non-empty provenance values. An
+// empty source is accepted as a legacy entry written before provenance existed.
+func validateManifestSources(m *types.Manifest) error {
+	if m == nil {
+		return nil
+	}
+	for i := range m.Projects {
+		source := m.Projects[i].Source
+		if err := provenance.Validate(source); err != nil {
+			return fmt.Errorf("projects[%d].source %q is invalid: %w", i, util.Sanitize(source), err)
+		}
+	}
+	for i := range m.Templates {
+		source := m.Templates[i].Source
+		if err := provenance.Validate(source); err != nil {
+			return fmt.Errorf("templates[%d].source %q is invalid: %w", i, util.Sanitize(source), err)
+		}
+	}
+	return nil
 }
 
 // resolveManifestTempParent returns the directory where the manifest temp file

@@ -111,6 +111,9 @@ func (m *Manager) pullRequest(ctx context.Context, registryName, templateName st
 	if err := validateSubdirectory(registry.Subdirectory); err != nil {
 		return pullRequest{}, err
 	}
+	if err := ValidateVersion(registry.Version); err != nil {
+		return pullRequest{}, fmt.Errorf("registry %q has an invalid version: %w", registryName, err)
+	}
 
 	token := registry.Token
 	envKey := RegistryTokenEnvKey(registryName)
