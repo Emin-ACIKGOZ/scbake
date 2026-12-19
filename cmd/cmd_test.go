@@ -31,6 +31,7 @@ func resetFlags() {
 	force = false
 	allowAncestorSearch = false
 	templateDirFlag = ""
+	ignoreRegistryConfig = false
 	recoverDiscardFlag = false
 	driftRepairFlag = false
 	driftRequireBaseFlag = false
