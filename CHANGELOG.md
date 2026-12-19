@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **provenance:** Add template source schema and parser (#316)
 - **templates:** Record all template and language provenance (#317)
 - **templates:** Expose metadata in list templates (#319)
+- **registry:** Verify registry templates against trusted digest pins (#321)
 
 ## [0.16.32] - 2026-12-18
 
