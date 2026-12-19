@@ -15,6 +15,7 @@ import (
 const (
 	processQueryLimitedInformation = 0x1000
 	stillActiveExitCode            = 259
+	errorInvalidParameter          = syscall.Errno(87)
 	maxProcessID                   = int64(math.MaxUint32)
 	filetimeHighShift              = 32
 )
@@ -23,34 +24,42 @@ const (
 // Windows DWORD process identifier range.
 func openProcess(pid int) (syscall.Handle, error) {
 	if pid <= 0 || int64(pid) > maxProcessID {
-		return 0, errors.New("process pid out of range")
+		return 0, errorInvalidParameter
 	}
 	return syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
 }
 
-// Alive reports whether pid currently exists and, when ownerStart is
-// available, whether its process creation time token matches.
-func Alive(pid int, ownerStart string) bool {
+// StateOf reports whether pid exists and, when ownerStart is a valid start
+// token, whether it names the same process incarnation. Access-denied opens
+// and unreadable creation times are Unknown, never Dead.
+func StateOf(pid int, ownerStart string) State {
 	handle, err := openProcess(pid)
 	if err != nil {
-		return false
+		if errors.Is(err, errorInvalidParameter) {
+			return Dead
+		}
+		return Unknown
 	}
 	defer func() { _ = syscall.CloseHandle(handle) }()
 
 	var exitCode uint32
 	if err := syscall.GetExitCodeProcess(handle, &exitCode); err != nil {
-		return false
+		return Unknown
 	}
 	if exitCode != stillActiveExitCode {
-		return false
+		return Dead
 	}
-	if ownerStart != "" {
-		token, err := startTokenFromHandle(handle)
-		if err != nil || token != ownerStart {
-			return false
-		}
+	if !ValidStartToken(ownerStart) {
+		return Unknown
 	}
-	return true
+	token, err := startTokenFromHandle(handle)
+	if err != nil {
+		return Unknown
+	}
+	if token == ownerStart {
+		return Live
+	}
+	return Dead
 }
 
 // StartToken returns the process creation time from GetProcessTimes, encoded
