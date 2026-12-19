@@ -772,13 +772,22 @@ otherwise. Residue left by older versions under `.evict-<digits>` names cannot b
 attributed and is never removed automatically; delete it by hand while no
 registry command is running. Because resolution is config-derived, deleting
 `registries.json` or removing (or renaming) a registry entry disables that cache
-instead of letting stale content shadow an embedded template; a malformed or
-unreadable config disables the registry tier. Changing a registry's URL,
-version, or pinned digest makes existing cached content inert immediately
-because resolution checks the configured source identity and pin; re-run
-`template pull` to verify and refresh the cache. Rotating only a token does not
-affect cached content. Re-run `template registry add` and `template pull` to
-restore an override.
+instead of letting stale content shadow an embedded template. A missing
+`registries.json` means no registries are configured. A malformed or unreadable
+config fails `new`, `apply`, `update`, and `drift --repair` when the selection
+could resolve registry-backed templates, naming the config file and the
+`--ignore-registry-config` opt-out instead of silently rendering built-in
+templates. Selections that cannot use registry overrides (such as `--with git`
+or `--lang svelte`) only warn on stderr, and `template registry list` reports
+the parse error with the config path. Commands that never read templates (for
+example plain `drift` and `list`) do not consult the registry config. With
+`--ignore-registry-config`, registry template overrides are always disabled and
+the command warns explicitly; a corrupt config then continues as a
+warning-only fallback. Changing a registry's URL, version, or pinned digest
+makes existing cached content inert immediately because resolution checks the
+configured source identity and pin; re-run `template pull` to verify and refresh
+the cache. Rotating only a token does not affect cached content. Re-run
+`template registry add` and `template pull` to restore an override.
 
 `--dry-run` names the tier that supplies each template-rendered file: `[template-dir]`,
 `[registry: <name>]`, or `[built-in]`. For example:
@@ -926,6 +935,7 @@ task := &tasks.InsertXMLTask{
 | `--force`             | Override safety checks for overwrites and template language compatibility |
 | `--template-dir`      | Directory with custom template overrides (env: `SCBAKE_TEMPLATE_DIR`) |
 | `--allow-ancestor-search` | Allow ancestor `scbake.toml` discovery when no Git root bounds the tree |
+| `--ignore-registry-config` | Ignore registry config and disable registry template overrides |
 | `--conflict-strategy` | How to resolve file drift: `merge`, `fail`, `overwrite`, `artifact`, `keep-local` |
 | `-v`, `--version`     | Show version                                          |
 | `--set`              | Set template variable (`key=value`, can be repeated)  |
