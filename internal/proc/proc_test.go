@@ -47,39 +47,14 @@ func TestCurrentProcessStartToken(t *testing.T) {
 	}
 }
 
-// TestStartTokenForUnusedHighPIDIsEmpty uses an improbable high in-range PID.
-// If a process happens to own it, the test fails loudly rather than silently
-// masking missing-process behavior; no portable API can prove a PID is unused
-// without racing process creation.
-func TestStartTokenForUnusedHighPIDIsEmpty(t *testing.T) {
+// TestStateOfForUnusedHighPIDIsDead uses an improbable high in-range PID. If a
+// process happens to own it, the test fails loudly rather than silently masking
+// missing-process behavior; no portable API can prove a PID is unused without
+// racing process creation.
+func TestStateOfForUnusedHighPIDIsDead(t *testing.T) {
 	const unusedHighPID = 1 << 30
-	if token := StartToken(unusedHighPID); token != "" {
-		t.Errorf("StartToken(%d) = %q, want empty for unused high PID", unusedHighPID, token)
-	}
-}
-
-func TestAliveHonorsCurrentProcessToken(t *testing.T) {
-	self := os.Getpid()
-	ownerStart := StartToken(self)
-	if ownerStart == "" {
-		if !Alive(self, "") {
-			t.Error("Alive(self, no token) = false, want conservative true")
-		}
-		t.Skipf("platform %s has no process start token", runtime.GOOS)
-	}
-
-	if !Alive(self, ownerStart) {
-		t.Error("Alive(self, matching token) = false, want true")
-	}
-	mismatched := "1"
-	if ownerStart == mismatched {
-		mismatched = "2"
-	}
-	if Alive(self, mismatched) {
-		t.Error("Alive(self, mismatched token) = true, want false")
-	}
-	if !Alive(self, "") {
-		t.Error("Alive(self, empty token) = false, want conservative true")
+	if got := StateOf(unusedHighPID, "123"); got != Dead {
+		t.Errorf("StateOf(%d, \"123\") = %v, want Dead for unused high PID", unusedHighPID, got)
 	}
 }
 
@@ -115,9 +90,47 @@ func TestOutOfRangePIDsAreNotLive(t *testing.T) {
 			if token := StartToken(tc.pid); token != "" {
 				t.Errorf("StartToken(%d) = %q, want empty", tc.pid, token)
 			}
-			if Alive(tc.pid, ownerStart) {
-				t.Errorf("Alive(%d, current token) = true, want false", tc.pid)
+			if got := StateOf(tc.pid, ownerStart); got == Live {
+				t.Errorf("StateOf(%d, current token) = Live, want not Live", tc.pid)
 			}
 		})
+	}
+}
+
+//nolint:cyclop // Covers matching, missing, malformed, and mismatched token states.
+func TestStateOfCurrentProcess(t *testing.T) {
+	self := os.Getpid()
+	ownerStart := StartToken(self)
+	if ownerStart == "" {
+		if got := StateOf(self, ""); got != Unknown {
+			t.Errorf("StateOf(self, no token) = %v, want Unknown", got)
+		}
+		if !Alive(self, "") {
+			t.Error("Alive(self, no token) = false, want conservative true")
+		}
+		t.Skipf("platform %s has no process start token", runtime.GOOS)
+	}
+
+	if got := StateOf(self, ownerStart); got != Live {
+		t.Errorf("StateOf(self, matching token) = %v, want Live", got)
+	}
+	if got := StateOf(self, ""); got != Unknown {
+		t.Errorf("StateOf(self, empty token) = %v, want Unknown", got)
+	}
+	if got := StateOf(self, "not-a-token"); got != Unknown {
+		t.Errorf("StateOf(self, malformed token) = %v, want Unknown", got)
+	}
+	mismatched := "1"
+	if ownerStart == mismatched {
+		mismatched = "2"
+	}
+	if got := StateOf(self, mismatched); got != Dead {
+		t.Errorf("StateOf(self, mismatched token) = %v, want Dead", got)
+	}
+	if Alive(self, mismatched) {
+		t.Error("Alive(self, mismatched token) = true, want false")
+	}
+	if !Alive(self, "") {
+		t.Error("Alive(self, empty token) = false, want conservative true")
 	}
 }

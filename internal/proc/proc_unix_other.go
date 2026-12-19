@@ -5,8 +5,8 @@
 
 package proc
 
-// StartToken is unavailable on these Unix platforms, so liveness falls back to
-// a PID-only check.
+// StartToken is unavailable on these Unix platforms, so StateOf falls back to
+// a PID-only check and treats a live PID without a token as Unknown.
 func StartToken(int) string {
 	return ""
 }

@@ -7,15 +7,14 @@ package transaction
 
 import "scbake/internal/proc"
 
-// processAlive reports whether pid currently exists and, when ownerStart is
-// available, whether it is the same process incarnation. Linux and Darwin
-// provide start tokens; other Unix platforms fall back to PID-only liveness.
-func processAlive(pid int, ownerStart string) bool {
-	return proc.Alive(pid, ownerStart)
+// processState reports whether pid exists and, when ownerStart is a valid
+// start token, whether it names the same process incarnation. A live PID that
+// cannot be verified is Unknown.
+func processState(pid int, ownerStart string) proc.State {
+	return proc.StateOf(pid, ownerStart)
 }
 
-// processStartToken returns the process start token used to detect PID reuse,
-// or an empty string when the platform has no token.
+// processStartToken returns the process start token used to detect PID reuse.
 func processStartToken(pid int) string {
 	return proc.StartToken(pid)
 }

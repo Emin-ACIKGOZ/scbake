@@ -567,27 +567,34 @@ A crash or `SIGKILL` can leave a transaction journal under
 interrupted run back with:
 
 ```bash
-scbake recover [--discard] [<path>]
+scbake recover [--force] [--discard] [<path>]
 ```
 
 | Argument    | Description                                      | Default |
 | :---------- | :----------------------------------------------- | :------ |
 | `<path>`    | Project directory inside the manifest root       | `.`     |
+| `--force`   | Treat a live PID without a verifiable start token as stale | `false` |
 | `--discard` | Delete the transaction without restoring backups | `false` |
 
-Recovery refuses to touch a transaction whose process is still running. Use
-`--discard` only when the backups are known to be unusable; it deletes the
-transaction directory without restoring files. An interrupted `new` is removed
-as a whole after a successful recovery, matching the command's handled-error
-cleanup. Recovering a dead transaction also removes stale `scbake.toml.*.tmp`
-files left in the project root by a crashed manifest save; temps belonging to a
-live save are kept, and recovery stays read-only when no transaction exists.
-Owner liveness compares process start tokens on Linux (`/proc`), macOS
-(libSystem `sysctl`), and Windows (`GetProcessTimes`); other Unix platforms
-without a token (such as BSD) fall back to PID-only liveness, so a recycled PID
-can delay cleanup of an orphaned temp (or journal recovery) until that process
-exits. The macOS and Windows paths are implemented and covered by platform
-tests in the suite, with runtime verification on those hosts pending CI.
+Recovery refuses to touch a transaction whose process is still running or whose
+owner cannot be verified. A matching process start token proves the owner is
+still running, so that transaction is refused even with `--force` or
+`--discard`. A legacy journal with no `owner_start` (or a malformed token)
+whose PID now belongs to a live process is refused by default; pass `--force`
+to treat that PID as stale and roll the transaction back from its backups, or
+`--discard` to delete it without restoring files. Use `--discard` only when the
+backups are known to be unusable; it deletes the transaction directory without
+restoring files. An interrupted `new` is removed as a whole after a successful
+recovery, matching the command's handled-error cleanup. Recovering a dead
+transaction also removes stale `scbake.toml.*.tmp` files left in the project
+root by a crashed manifest save; temps belonging to a live save are kept, and
+recovery stays read-only when no transaction exists. Owner liveness compares
+process start tokens on Linux (`/proc`), macOS (libSystem `sysctl`), and
+Windows (`GetProcessTimes`); other Unix platforms without a token (such as BSD)
+fall back to PID-only liveness, where a live PID is unverified and needs
+`--force` or `--discard`. The macOS and Windows paths are implemented and
+covered by platform tests in the suite, with runtime verification on those
+hosts pending CI.
 
 
 ### Concurrent Runs and Exit 75
@@ -935,7 +942,7 @@ task := &tasks.InsertXMLTask{
 | Flag                  | Description                                          |
 | :-------------------- | :--------------------------------------------------- |
 | `--dry-run`           | Show planned changes without applying them            |
-| `--force`             | Override safety checks for overwrites and template language compatibility |
+| `--force`             | Override safety checks for file overwrites and template language compatibility; use `recover --force` for unverified transaction owners |
 | `--template-dir`      | Directory with custom template overrides (env: `SCBAKE_TEMPLATE_DIR`) |
 | `--allow-ancestor-search` | Allow ancestor `scbake.toml` discovery when no Git root bounds the tree |
 | `--ignore-registry-config` | Ignore registry config and disable registry template overrides |

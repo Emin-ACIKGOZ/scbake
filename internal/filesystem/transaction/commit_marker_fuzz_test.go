@@ -32,7 +32,8 @@ const (
 //   - A version 2 journal is committed only when a regular marker exists.
 //   - A version 1 journal keeps its record-based commit point.
 //   - An uncommitted or malformed journal is never removed by the sweep.
-//   - New refuses an uncommitted dead transaction and any unreadable journal.
+//   - New refuses every uncommitted transaction (live, unverifiable, or dead)
+//     and any unreadable journal.
 //   - Recovery restores every backup from an uncommitted transaction, or fails
 //     while preserving the journal and backups.
 //   - No path outside the root is touched.
@@ -196,9 +197,8 @@ func FuzzTransactionCommitState(f *testing.F) {
 				t.Fatalf("New rejected a committed transaction: %v", newErr)
 			}
 		case live:
-			// A live owner may still be writing; New lets it continue.
-			if newErr != nil {
-				t.Fatalf("New rejected a live transaction: %v", newErr)
+			if newErr == nil {
+				t.Fatal("New accepted an uncommitted live transaction")
 			}
 		default:
 			if !errors.Is(newErr, ErrIncompleteTransaction) {

@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"scbake/internal/proc"
 	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
 	"strings"
@@ -84,12 +85,31 @@ type transactionJournal struct {
 }
 
 // PendingTransaction is a transaction directory with an uncommitted journal.
-// Alive reports whether the process that created it is still running.
+// Alive reports whether the recorded PID exists and has not been proved to
+// belong to a different process incarnation. Verified reports whether a
+// matching process start token proves that owner is still running; an Alive
+// transaction that is not Verified has an unverifiable owner.
 type PendingTransaction struct {
 	Dir        string
 	PID        int
 	OwnerStart string
 	Alive      bool
+	Verified   bool
+}
+
+// LivenessError returns the refusal for a pending transaction whose owner may
+// still be running, or nil when the owner is provably gone.
+func (p PendingTransaction) LivenessError() error {
+	if !p.Alive {
+		return nil
+	}
+	if p.Verified {
+		return fmt.Errorf("transaction in %s is still running (pid %d)", p.Dir, p.PID)
+	}
+	return fmt.Errorf(
+		"transaction in %s is still running (pid %d); its owner start token is unavailable or invalid, so rerun 'scbake recover --force' to treat the PID as stale or 'scbake recover --discard' to discard it",
+		p.Dir, p.PID,
+	)
 }
 
 // ErrIncompleteTransaction identifies a transaction that was interrupted after
@@ -366,7 +386,7 @@ func sweepTransactionEntry(tmpDir string, entry os.DirEntry, cutoff time.Time) {
 	journal, err := readTransactionJournal(dir)
 	switch {
 	case err == nil:
-		if journal.Committed && !processAlive(journal.PID, journal.OwnerStart) {
+		if journal.Committed && processState(journal.PID, journal.OwnerStart) == proc.Dead {
 			_ = removeCommittedTransaction(dir)
 		}
 		return
@@ -392,7 +412,8 @@ func sweepTransactionEntry(tmpDir string, entry os.DirEntry, cutoff time.Time) {
 // temp inside the transaction directory, which this sweep never touches.
 // Other Unix platforms without a start token (such as BSD) fall back to
 // PID-only liveness, matching journal recovery, so a live PID without a token
-// can retain an orphan until that process exits.
+// can retain an orphan until that process exits or recovery overrides the
+// unverifiable owner.
 func sweepOrphanManifestTemps(ctx context.Context, rootPath string) error {
 	entries, err := readProjectRootEntries(ctx, rootPath)
 	if err != nil {
@@ -440,7 +461,7 @@ func isOrphanManifestTemp(name string) bool {
 		return false
 	}
 	pid, ownerStart, owned := fileutil.ManifestTempOwner(name)
-	return !owned || !processAlive(pid, ownerStart)
+	return !owned || processState(pid, ownerStart) == proc.Dead
 }
 
 // removeOrphanManifestTemp removes one regular orphan manifest temp file.
@@ -545,10 +566,20 @@ func (j *transactionJournal) readHeader(line []byte, dir string) error {
 	}
 	j.Version = record.Version
 	j.PID = record.PID
-	j.OwnerStart = record.OwnerStart
+	j.OwnerStart = sanitizeOwnerStart(record.OwnerStart)
 	j.Started = record.Started
 	j.RemoveRoot = record.RemoveRoot
 	return nil
+}
+
+// sanitizeOwnerStart keeps a syntactically valid start token and treats any
+// malformed value as absent, so an untrusted or corrupt token cannot make a
+// live PID look like a reused one.
+func sanitizeOwnerStart(token string) string {
+	if proc.ValidStartToken(token) {
+		return token
+	}
+	return ""
 }
 
 // readEntry parses one mutation or status line.
@@ -636,11 +667,13 @@ func ListPendingContext(ctx context.Context, rootPath string) ([]PendingTransact
 			continue
 		}
 
+		state := processState(journal.PID, journal.OwnerStart)
 		pending = append(pending, PendingTransaction{
 			Dir:        dir,
 			PID:        journal.PID,
 			OwnerStart: journal.OwnerStart,
-			Alive:      processAlive(journal.PID, journal.OwnerStart),
+			Alive:      state != proc.Dead,
+			Verified:   state == proc.Live,
 		})
 	}
 
@@ -662,17 +695,35 @@ func CheckPending(rootPath string) error {
 		return nil
 	}
 	p := pending[0]
-	if p.Alive {
-		return fmt.Errorf("transaction in %s is still running (pid %d)", p.Dir, p.PID)
+	if err := p.LivenessError(); err != nil {
+		return err
 	}
 	return &IncompleteTransactionError{Dir: p.Dir, PID: p.PID}
 }
 
+// RecoverOptions controls how recovery treats transactions whose owner is
+// still running or cannot be verified.
+type RecoverOptions struct {
+	// Discard removes transaction directories without restoring backups.
+	Discard bool
+	// Force treats an unverifiable live PID as stale, allowing rollback. It
+	// never overrides a transaction whose matching start token proves the
+	// owner is still running.
+	Force bool
+}
+
 // Recover rolls back every pending transaction under root. When discard is
 // true it removes the transaction directories without restoring their backups.
-// Recovery refuses to touch a transaction whose owner process is still alive.
+// A verified-live owner is always refused. An unverified owner is refused for
+// rollback by default; discard overrides it, and RecoverOptions documents the
+// explicit rollback override. See RecoverWithOptions.
 func Recover(rootPath string, discard bool) (int, error) {
-	return RecoverContext(context.Background(), rootPath, discard)
+	return RecoverWithOptions(rootPath, RecoverOptions{Discard: discard})
+}
+
+// RecoverWithOptions is Recover with explicit handling for unverifiable owners.
+func RecoverWithOptions(rootPath string, opts RecoverOptions) (int, error) {
+	return RecoverContextWithOptions(context.Background(), rootPath, opts)
 }
 
 // RecoverContext is Recover with cancellation support. It checks the context
@@ -680,6 +731,11 @@ func Recover(rootPath string, discard bool) (int, error) {
 // checks between journal entries. On cancellation it returns recovered and the
 // context error so the caller can map an interruption to the right exit status.
 func RecoverContext(ctx context.Context, rootPath string, discard bool) (int, error) {
+	return RecoverContextWithOptions(ctx, rootPath, RecoverOptions{Discard: discard})
+}
+
+// RecoverContextWithOptions is RecoverWithOptions with cancellation support.
+func RecoverContextWithOptions(ctx context.Context, rootPath string, opts RecoverOptions) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -705,11 +761,11 @@ func RecoverContext(ctx context.Context, rootPath string, discard bool) (int, er
 		_ = lock.Release()
 	}()
 
-	if discard {
+	if opts.Discard {
 		return discardTransactions(ctx, absRoot)
 	}
 
-	return recoverPendingTransactions(ctx, absRoot, lock.Release)
+	return recoverPendingTransactions(ctx, absRoot, opts.Force, lock.Release)
 }
 
 // CanonicalRoot returns rootPath as an absolute, symlink-resolved path so
@@ -735,8 +791,8 @@ func CanonicalRoot(rootPath string) (string, error) {
 // recoverPendingTransactions refuses live transactions, then recovers each dead
 // one while checking the context between directories. release is called before
 // the staged bootstrap root is deleted so Windows can remove the lock file.
-func recoverPendingTransactions(ctx context.Context, rootPath string, release func() error) (int, error) {
-	pending, err := pendingTransactionsForRecovery(ctx, rootPath)
+func recoverPendingTransactions(ctx context.Context, rootPath string, force bool, release func() error) (int, error) {
+	pending, err := pendingTransactionsForRecovery(ctx, rootPath, force)
 	if err != nil {
 		return 0, err
 	}
@@ -753,8 +809,10 @@ func recoverPendingTransactions(ctx context.Context, rootPath string, release fu
 }
 
 // pendingTransactionsForRecovery lists pending transactions and refuses any
-// live owner before recovery mutates the project.
-func pendingTransactionsForRecovery(ctx context.Context, rootPath string) ([]PendingTransaction, error) {
+// live owner before recovery mutates the project. force permits an owner whose
+// PID exists but whose start token cannot be verified; a verified live owner
+// is always refused.
+func pendingTransactionsForRecovery(ctx context.Context, rootPath string, force bool) ([]PendingTransaction, error) {
 	pending, err := ListPendingContext(ctx, rootPath)
 	if err != nil {
 		return nil, err
@@ -763,8 +821,8 @@ func pendingTransactionsForRecovery(ctx context.Context, rootPath string) ([]Pen
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if p.Alive {
-			return nil, fmt.Errorf("transaction in %s is still running (pid %d)", p.Dir, p.PID)
+		if err := p.LivenessError(); err != nil && (p.Verified || !force) {
+			return nil, err
 		}
 	}
 	return pending, nil
@@ -795,8 +853,9 @@ func recoverTransactionDirs(
 
 // discardTransactions removes every transaction directory without parsing its
 // journal. An explicit --discard must work for empty or malformed journals,
-// otherwise the transaction cannot be cleared. A readable journal that names a
-// live owner is still refused.
+// otherwise the transaction cannot be cleared. It is also the explicit
+// override for a readable journal whose PID is live but has no verifiable
+// start token. A verified live owner is still refused.
 func discardTransactions(ctx context.Context, rootPath string) (int, error) {
 	dirs, err := listTransactionDirs(ctx, rootPath)
 	if err != nil {
@@ -805,7 +864,7 @@ func discardTransactions(ctx context.Context, rootPath string) (int, error) {
 	if err := refuseLiveTransactions(ctx, dirs); err != nil {
 		return 0, err
 	}
-	if hasDeadUncommittedTransaction(dirs) {
+	if hasStaleUncommittedTransaction(dirs) {
 		// Sweep before consuming the directories so a failure or cancellation
 		// leaves the pending transaction available for retry.
 		if err := sweepOrphanManifestTemps(ctx, rootPath); err != nil {
@@ -828,27 +887,33 @@ func discardTransactions(ctx context.Context, rootPath string) (int, error) {
 	return len(dirs), nil
 }
 
-// hasDeadUncommittedTransaction reports whether dirs contains a readable
-// uncommitted journal whose owner is gone. It gates the manifest temp sweep so
-// malformed or committed-only residue does not authorize deleting root temps.
-func hasDeadUncommittedTransaction(dirs []string) bool {
+// hasStaleUncommittedTransaction reports whether dirs contains a readable
+// uncommitted journal whose owner is gone or was explicitly overridden as
+// unverifiable. It gates the manifest temp sweep so malformed or committed-only
+// residue does not authorize deleting root temps.
+func hasStaleUncommittedTransaction(dirs []string) bool {
 	for _, dir := range dirs {
 		journal, err := readTransactionJournal(dir)
-		if err == nil && !journal.Committed && !processAlive(journal.PID, journal.OwnerStart) {
+		if err != nil || journal.Committed {
+			continue
+		}
+		if processState(journal.PID, journal.OwnerStart) != proc.Live {
 			return true
 		}
 	}
 	return false
 }
 
-// refuseLiveTransactions fails when any readable journal names a live owner.
+// refuseLiveTransactions fails when any readable journal has a verified live
+// owner. Unverifiable owners are allowed through because --discard is the
+// explicit override for them.
 func refuseLiveTransactions(ctx context.Context, dirs []string) error {
 	for _, dir := range dirs {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if journal, err := readTransactionJournal(dir); err == nil &&
-			!journal.Committed && processAlive(journal.PID, journal.OwnerStart) {
+			!journal.Committed && processState(journal.PID, journal.OwnerStart) == proc.Live {
 			return fmt.Errorf("transaction in %s is still running (pid %d)", dir, journal.PID)
 		}
 	}
