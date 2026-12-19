@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Bug Fixes
 
 - **core:** Guard language and mixed-source provenance on update (#318)
+- **templates:** Reject incompatible template languages before execution (#320)
 
 ### Continuous Integration
 
