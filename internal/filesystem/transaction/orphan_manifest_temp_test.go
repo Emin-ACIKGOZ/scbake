@@ -299,12 +299,13 @@ func TestSweepOrphanManifestTempsKeepsLiveOwnedTemp(t *testing.T) {
 
 // TestRecoverRemovesRecycledPIDManifestTemp verifies a temp left by a dead
 // process whose PID was reused by a live process is still cleaned up on
-// platforms that expose a process start token (Linux). Darwin, BSD, and Windows
-// intentionally fall back to PID-only liveness and are skipped here.
+// platforms that expose a process start token (Linux, Darwin, and Windows).
+// Other Unix platforms without a token (such as BSD) fall back to PID-only
+// liveness and are skipped here.
 func TestRecoverRemovesRecycledPIDManifestTemp(t *testing.T) {
 	currentStart := processStartToken(os.Getpid())
 	if currentStart == "" {
-		t.Skip("recycled-PID cleanup requires a process start token (Linux only); other platforms use documented PID-only liveness")
+		t.Skip("recycled-PID cleanup requires a process start token (unavailable on these Unix platforms)")
 	}
 	mismatchedStart := "0"
 	if currentStart == mismatchedStart {

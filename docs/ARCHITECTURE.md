@@ -158,10 +158,14 @@ tree clean, and `scbake recover` replays it to restore backups and remove
 verified created paths. Manifest saves put their temp file inside the active
 transaction directory, and recovery sweeps dead root manifest temps only while
 recovering an actual dead uncommitted transaction; a temp owned by a live save
-is never removed. Owner liveness uses process start tokens on Linux and falls
-back to PID-only on Darwin, BSD, and Windows, where a recycled PID can delay
-cleanup of journal or manifest-temp residue until that process exits. This
-protects against process crashes; it is not a power-loss durability guarantee.
+is never removed. Owner liveness compares process start tokens on Linux
+(`/proc`), macOS (libSystem `sysctl`), and Windows (`GetProcessTimes`), and
+falls back to PID-only on other Unix platforms without a token (such as BSD),
+where a recycled PID can delay cleanup of journal or manifest-temp residue
+until that process exits. The macOS and Windows paths are implemented and
+covered by platform tests in the suite, with runtime verification on those
+hosts pending CI. This protects against process crashes; it is not a power-loss
+durability guarantee.
 External commands are tracked only when their outputs are predicted.
 
 Rollback covers declared project files and declared manifests, not tool-managed
