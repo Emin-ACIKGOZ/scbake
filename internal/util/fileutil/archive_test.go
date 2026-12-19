@@ -529,7 +529,14 @@ func TestExtractTarGz_IgnoresGlobalHeaderWithEmptyName(t *testing.T) {
 }
 
 // FuzzExtractTarGz fuzzes archive entry names and types and asserts the core
-// Zip Slip invariant: extraction never creates anything outside destDir.
+// Zip Slip containment invariant together with extraction, error, and
+// rejection behavior. Every execution also extracts a fixed valid multi-entry
+// fixture so a no-op or always-error implementation cannot pass. The
+// undocumented aggregate/silent-truncation size policy is intentionally not
+// asserted here; it is blocked/deferred to the separate archive defect
+// workstream (/tmp/opencode/debates/defect-archive/frame.md), outside #241.
+//
+//nolint:cyclop // Fuzz oracle intentionally checks extraction, rejection, and containment.
 func FuzzExtractTarGz(f *testing.F) {
 	seeds := []struct {
 		name     string
@@ -543,6 +550,11 @@ func FuzzExtractTarGz(f *testing.F) {
 		{name: "./a/b.txt", typeflag: tar.TypeReg},
 		{name: "foo/../bar", typeflag: tar.TypeReg},
 		{name: "dir with space/üñï.txt", typeflag: tar.TypeDir},
+		{name: "link.txt", typeflag: tar.TypeSymlink},
+		{name: "hard.txt", typeflag: tar.TypeLink},
+		{name: "fifo", typeflag: tar.TypeFifo},
+		{name: "device", typeflag: tar.TypeChar},
+		{name: "trailing/", typeflag: tar.TypeReg},
 	}
 	for _, seed := range seeds {
 		f.Add(seed.name, seed.typeflag)
@@ -566,11 +578,16 @@ func FuzzExtractTarGz(f *testing.F) {
 			t.Fatalf("creating destination directory: %v", err)
 		}
 
-		archive := buildTarGz(t, tarEntry{
-			header:  tar.Header{Name: name, Typeflag: entryType, Mode: 0o644},
-			content: content,
-		})
-		_ = ExtractTarGz(bytes.NewReader(archive), destDir, 1<<20)
+		header := tar.Header{Name: name, Typeflag: entryType, Mode: 0o644}
+		switch entryType {
+		case tar.TypeSymlink, tar.TypeLink:
+			header.Linkname = "target.txt"
+		case tar.TypeChar, tar.TypeBlock:
+			header.Devmajor = 1
+			header.Devminor = 2
+		}
+		archive := buildTarGz(t, tarEntry{header: header, content: content})
+		err := ExtractTarGz(bytes.NewReader(archive), destDir, 1<<20)
 
 		outside, walkErr := findEntryOutsideDest(sandbox, destDir)
 		if walkErr != nil {
@@ -579,16 +596,108 @@ func FuzzExtractTarGz(f *testing.F) {
 		if outside != "" {
 			t.Errorf("entry name %q created %q outside destination %q", name, outside, destDir)
 		}
+
+		// Non-local names and unsupported entry types must be rejected with a
+		// non-nil error rather than reported as successful extraction.
+		switch {
+		case !filepath.IsLocal(name):
+			if err == nil {
+				t.Fatalf("ExtractTarGz accepted non-local entry name %q (type %q)", name, entryType)
+			}
+		case entryType != tar.TypeReg && entryType != tar.TypeDir:
+			if err == nil {
+				t.Fatalf("ExtractTarGz accepted unsupported entry type %q for %q", entryType, name)
+			}
+		}
+
+		assertFixedMultiEntryExtraction(t)
 	})
 }
 
-// fuzzEntry maps a fuzzed byte onto a supported archive entry type. Regular
-// files cannot be encoded with a trailing separator, so those become dirs.
+// fuzzEntry maps a fuzzed byte onto a valid tar-encodable entry type. Existing
+// seed typeflags stay regular/directory; other bytes explore unsupported
+// special entry types as well. Regular files and special entries cannot be
+// encoded with a trailing separator, so trailing-slash names become dirs.
+//
+//nolint:cyclop // Maps fuzzed bytes across supported and unsupported tar entry types.
 func fuzzEntry(name string, typeflag byte) (entryType byte, content string) {
-	if typeflag%2 == 0 && !strings.HasSuffix(name, "/") {
-		return tar.TypeReg, "fuzz"
+	if strings.HasSuffix(name, "/") {
+		return tar.TypeDir, ""
 	}
-	return tar.TypeDir, ""
+	switch typeflag {
+	case tar.TypeReg:
+		return tar.TypeReg, "fuzz"
+	case tar.TypeDir:
+		return tar.TypeDir, ""
+	case tar.TypeSymlink, tar.TypeLink, tar.TypeFifo, tar.TypeChar, tar.TypeBlock:
+		return typeflag, ""
+	}
+	switch typeflag % 7 {
+	case 0:
+		return tar.TypeReg, "fuzz"
+	case 1:
+		return tar.TypeDir, ""
+	case 2:
+		return tar.TypeSymlink, ""
+	case 3:
+		return tar.TypeLink, ""
+	case 4:
+		return tar.TypeFifo, ""
+	case 5:
+		return tar.TypeChar, ""
+	default:
+		return tar.TypeBlock, ""
+	}
+}
+
+// assertFixedMultiEntryExtraction checks that a valid multi-entry archive
+// extracts successfully with exact contents, with no sibling/outside entries.
+func assertFixedMultiEntryExtraction(t *testing.T) {
+	t.Helper()
+
+	sandbox := t.TempDir()
+	destDir := filepath.Join(sandbox, "dest")
+	if err := os.Mkdir(destDir, 0o750); err != nil {
+		t.Fatalf("creating fixed-fixture destination directory: %v", err)
+	}
+	archive := buildTarGz(t,
+		tarEntry{
+			header:  tar.Header{Name: "fixed/a.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+			content: "alpha",
+		},
+		tarEntry{
+			header:  tar.Header{Name: "fixed/dir/b.txt", Typeflag: tar.TypeReg, Mode: 0o644},
+			content: "beta",
+		},
+		tarEntry{
+			header: tar.Header{Name: "fixed/dir", Typeflag: tar.TypeDir, Mode: 0o750},
+		},
+	)
+	if err := ExtractTarGz(bytes.NewReader(archive), destDir, 1<<20); err != nil {
+		t.Fatalf("ExtractTarGz rejected fixed valid multi-entry archive: %v", err)
+	}
+	for _, want := range []struct {
+		rel, content string
+	}{
+		{"fixed/a.txt", "alpha"},
+		{"fixed/dir/b.txt", "beta"},
+	} {
+		//nolint:gosec // test fixture read inside t.TempDir()
+		got, err := os.ReadFile(filepath.Join(destDir, want.rel))
+		if err != nil {
+			t.Fatalf("reading fixed extracted %q: %v", want.rel, err)
+		}
+		if string(got) != want.content {
+			t.Fatalf("fixed extracted %q = %q, want %q", want.rel, got, want.content)
+		}
+	}
+	outside, err := findEntryOutsideDest(sandbox, destDir)
+	if err != nil {
+		t.Fatalf("walking fixed-fixture sandbox: %v", err)
+	}
+	if outside != "" {
+		t.Fatalf("fixed multi-entry extraction created %q outside destination %q", outside, destDir)
+	}
 }
 
 // findEntryOutsideDest walks sandbox and returns the first path that is not
