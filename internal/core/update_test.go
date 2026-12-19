@@ -175,3 +175,53 @@ func TestApplyManifestChangesDeduplicates(t *testing.T) {
 		t.Errorf("templates = %d, want 2: %+v", len(m.Templates), m.Templates)
 	}
 }
+
+// TestApplyManifestChangesRefreshesTemplateSource verifies provenance is
+// recorded on new entries, backfilled on legacy entries without a source,
+// refreshed when a planned selection changes resolution, and cleared when a
+// selected handler intentionally plans an empty source.
+func TestApplyManifestChangesRefreshesTemplateSource(t *testing.T) { //nolint:cyclop // assertion-heavy provenance refresh matrix
+	m := &types.Manifest{
+		Projects: []types.Project{{Name: "app", Path: ".", Language: "go"}}, // legacy: no source
+		Templates: []types.Template{
+			{Name: "makefile", Path: "."},                             // legacy: no source
+			{Name: "editorconfig", Path: ".", Source: "builtin@keep"}, // unselected
+		},
+	}
+	changes := &manifestChanges{
+		Projects:  []types.Project{{Name: "app", Path: ".", Language: "go", Source: "builtin@v1"}},
+		Templates: []types.Template{{Name: "makefile", Path: ".", Source: "builtin@v1"}},
+	}
+	applyManifestChanges(m, changes)
+	if len(m.Templates) != 2 || m.Templates[0].Source != "builtin@v1" {
+		t.Fatalf("template legacy backfill = %+v, want source builtin@v1", m.Templates)
+	}
+	if len(m.Projects) != 1 || m.Projects[0].Source != "builtin@v1" {
+		t.Fatalf("project legacy backfill = %+v, want source builtin@v1", m.Projects)
+	}
+
+	changes.Templates[0].Source = "override:" + strings.Repeat("a", 64)
+	changes.Projects[0].Source = "override:" + strings.Repeat("b", 64)
+	applyManifestChanges(m, changes)
+	if len(m.Templates) != 2 || m.Templates[0].Source != changes.Templates[0].Source {
+		t.Fatalf("source refresh = %+v, want %q", m.Templates, changes.Templates[0].Source)
+	}
+	if m.Projects[0].Source != changes.Projects[0].Source {
+		t.Fatalf("project source refresh = %q, want %q", m.Projects[0].Source, changes.Projects[0].Source)
+	}
+
+	// An explicit empty planned source clears stale provenance for selected
+	// entries while leaving unselected entries untouched.
+	changes.Templates[0].Source = ""
+	changes.Projects[0].Source = ""
+	applyManifestChanges(m, changes)
+	if m.Projects[0].Source != "" {
+		t.Fatalf("empty planned project source left stale provenance %q", m.Projects[0].Source)
+	}
+	if m.Templates[0].Source != "" {
+		t.Fatalf("empty planned template source left stale provenance %q", m.Templates[0].Source)
+	}
+	if m.Templates[1].Source != "builtin@keep" {
+		t.Fatalf("unselected template source changed to %q", m.Templates[1].Source)
+	}
+}

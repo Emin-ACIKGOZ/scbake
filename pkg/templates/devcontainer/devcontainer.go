@@ -15,6 +15,9 @@ var templates embed.FS
 // Handler implements templates.Handler.
 type Handler struct{}
 
+// TemplateFS implements templates.TemplateFSProvider.
+func (h *Handler) TemplateFS() embed.FS { return templates }
+
 // GetTasks returns the plan to create the Dev Container configuration.
 func (h *Handler) GetTasks(_ string, _ string, _ string) ([]types.Task, error) {
 	return tasks.BuildTemplateTasks(templates, types.PrioDevEnv, 0,

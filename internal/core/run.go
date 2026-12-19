@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -852,27 +853,49 @@ func updateManifest(m *types.Manifest, changes *manifestChanges) error {
 // update, or a second apply, never duplicates entries. Duplicating them would
 // make templates that range .Projects render every project block twice.
 func applyManifestChanges(m *types.Manifest, changes *manifestChanges) {
-	existingProjects := make(map[string]bool, len(m.Projects))
-	for _, proj := range m.Projects {
-		existingProjects[proj.Path] = true
-	}
-	for _, newProj := range changes.Projects {
-		if !existingProjects[newProj.Path] {
-			m.Projects = append(m.Projects, newProj)
-			existingProjects[newProj.Path] = true
-		}
-	}
+	mergeProjects(m, changes.Projects)
+	mergeTemplates(m, changes.Templates)
+}
 
-	existingTemplates := make(map[string]bool, len(m.Templates))
-	for _, tmpl := range m.Templates {
-		existingTemplates[tmpl.Name+":"+tmpl.Path] = true
-	}
-	for _, newTmpl := range changes.Templates {
-		key := newTmpl.Name + ":" + newTmpl.Path
-		if !existingTemplates[key] {
-			m.Templates = append(m.Templates, newTmpl)
-			existingTemplates[key] = true
+func mergeProjects(m *types.Manifest, projects []types.Project) {
+	existing := make(map[string]int, len(m.Projects))
+	for i, proj := range m.Projects {
+		if _, seen := existing[proj.Path]; !seen {
+			existing[proj.Path] = i
 		}
+	}
+	for _, newProj := range projects {
+		if idx, exists := existing[newProj.Path]; exists {
+			// Selected entries always take the planned source, including an
+			// empty source that clears stale provenance for a handler with no
+			// overridable templates. Unselected entries are untouched.
+			m.Projects[idx].Source = newProj.Source
+			continue
+		}
+		m.Projects = append(m.Projects, newProj)
+		existing[newProj.Path] = len(m.Projects) - 1
+	}
+}
+
+func mergeTemplates(m *types.Manifest, templates []types.Template) {
+	existing := make(map[string]int, len(m.Templates))
+	for i, tmpl := range m.Templates {
+		key := tmpl.Name + ":" + tmpl.Path
+		if _, seen := existing[key]; !seen {
+			existing[key] = i
+		}
+	}
+	for _, newTmpl := range templates {
+		key := newTmpl.Name + ":" + newTmpl.Path
+		if idx, exists := existing[key]; exists {
+			// Selected entries always take the planned source, including an
+			// empty source that clears stale provenance for a handler with no
+			// overridable templates. Unselected entries are untouched.
+			m.Templates[idx].Source = newTmpl.Source
+			continue
+		}
+		m.Templates = append(m.Templates, newTmpl)
+		existing[key] = len(m.Templates) - 1
 	}
 }
 
@@ -1200,7 +1223,7 @@ func buildPlan(rc RunContext, rootPath, projectPath string) (*types.Plan, string
 
 	if len(rc.WithFlag) > 0 {
 		didSomething = true
-		if err := handleWithFlag(rc, projectPath, plan, changes); err != nil {
+		if err := handleWithFlag(rc, rootPath, projectPath, plan, changes); err != nil {
 			return nil, "", nil, err
 		}
 		// Update commit message based on what was done
@@ -1465,6 +1488,11 @@ func handleLangFlag(rc RunContext, rootPath, projectPath string, plan *types.Pla
 	stampTemplateName(langTasks, rc.LangFlag)
 	plan.Tasks = append(plan.Tasks, langTasks...)
 
+	source, err := templateProvenance(handler, langTasks, rc.LangFlag, rc, rootPath)
+	if err != nil {
+		return "", err
+	}
+
 	// For `new`, the manifest's project path stays "." (it is relative to the
 	// project root), but the project name must come from the directory being
 	// created. projectNameSource uses rootPath for both a real run and a dry
@@ -1480,6 +1508,7 @@ func handleLangFlag(rc RunContext, rootPath, projectPath string, plan *types.Pla
 		Name:     projectName,
 		Path:     projectPath,
 		Language: rc.LangFlag,
+		Source:   source,
 	}
 	if err := validateProject(project); err != nil {
 		return "", err
@@ -1491,27 +1520,32 @@ func handleLangFlag(rc RunContext, rootPath, projectPath string, plan *types.Pla
 
 // handleWithFlag processes the --with flag, adding template tasks. projectPath
 // is the canonical root-relative path of the target.
-func handleWithFlag(rc RunContext, projectPath string, plan *types.Plan, changes *manifestChanges) error {
+func handleWithFlag(rc RunContext, rootPath, projectPath string, plan *types.Plan, changes *manifestChanges) error {
 	for _, tmplName := range rc.WithFlag {
+		handler, err := templates.GetHandler(tmplName)
+		if err != nil {
+			return err
+		}
+
 		if tmplName == gitTemplateName {
 			if reason := preflight.GitSkipReason(rc.TargetPath); reason != "" {
 				fmt.Fprintf(os.Stderr, "ℹ️  Skipping template '%s': %s (no repository will be initialized)\n", tmplName, reason)
+				source, srcErr := templateProvenance(handler, nil, tmplName, rc, rootPath)
+				if srcErr != nil {
+					return srcErr
+				}
 				// Keep master's manifest behavior: record the requested template
 				// even when it planned no tasks, using the canonical project
 				// path so update selection matches like every other entry.
 				// `update` filters side-effecting tasks, so this entry stays
 				// inert.
 				changes.Templates = append(changes.Templates, types.Template{
-					Name: tmplName,
-					Path: projectPath,
+					Name:   tmplName,
+					Path:   projectPath,
+					Source: source,
 				})
 				continue
 			}
-		}
-
-		handler, err := templates.GetHandler(tmplName)
-		if err != nil {
-			return err
 		}
 
 		tmplTasks, err := getTemplateTasks(handler, rc)
@@ -1527,14 +1561,49 @@ func handleWithFlag(rc RunContext, projectPath string, plan *types.Plan, changes
 			fmt.Fprintf(os.Stderr, "⚠️  Template handler '%s' returned no tasks (possible misconfiguration)\n", tmplName)
 		}
 
-		// Record the real template reference (name + manifest-relative path) so
-		// `update` can reproduce what was applied (SCB-064, D2). The previous
-		// placeholder ({name: "root-templates"}) could not.
+		source, err := templateProvenance(handler, tmplTasks, tmplName, rc, rootPath)
+		if err != nil {
+			return err
+		}
+
+		// Record the real template reference (name + manifest-relative path) and
+		// its source provenance so `update` can reproduce what was applied and
+		// refuse a resolution that differs from the recorded source (SCB-064,
+		// #139).
 		changes.Templates = append(changes.Templates, types.Template{
-			Name: tmplName,
-			Path: projectPath,
+			Name:   tmplName,
+			Path:   projectPath,
+			Source: source,
 		})
 	}
 
 	return nil
+}
+
+// templateProvenance resolves the provenance source for a selected template or
+// language pack. Built-in handlers expose their embedded filesystem through a
+// TemplateFS method; custom handlers fall back to the embedded filesystem of
+// their first CreateTemplateTask. Handlers with no overridable template files
+// return an empty source so it is omitted from the manifest.
+func templateProvenance(handler any, taskList []types.Task, tmplName string, rc RunContext, rootPath string) (string, error) {
+	if provider, ok := handler.(interface{ TemplateFS() embed.FS }); ok {
+		return resolveTemplateProvenance(provider.TemplateFS(), tmplName, rc, rootPath)
+	}
+	for _, task := range taskList {
+		ct, ok := task.(*tasks.CreateTemplateTask)
+		if !ok {
+			continue
+		}
+		return resolveTemplateProvenance(ct.TemplateFS, tmplName, rc, rootPath)
+	}
+	return "", nil
+}
+
+func resolveTemplateProvenance(efs embed.FS, tmplName string, rc RunContext, rootPath string) (string, error) {
+	source, err := tasks.ResolveTemplateProvenance(
+		efs, tmplName, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryNames, rootPath)
+	if err != nil {
+		return "", fmt.Errorf("resolving provenance for template %q: %w", tmplName, err)
+	}
+	return source, nil
 }
