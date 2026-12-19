@@ -108,6 +108,25 @@ To disclose the resolved source tier in `--dry-run`, implement
 `DescriptionWithSource(tc types.TaskContext) string` (the `types.SourceDescriber`
 interface) on the task. Built-in `CreateTemplateTask` already does.
 
+Tooling template handlers may also implement the optional
+`templates.MetadataProvider` interface to publish discovery metadata used by
+`scbake list templates`:
+
+```go
+func (h *Handler) TemplateMetadata() types.TemplateMetadata {
+    return types.TemplateMetadata{
+        Description:        "Add a Python linter configuration",
+        SupportedLanguages: []string{"python"},
+        RequiredBinaries:   []string{"ruff"},
+        RequiredFlags:      []string{},
+        SetKeys:            []string{"line_length"},
+    }
+}
+```
+
+Handlers that omit the interface remain listable without metadata and show
+`supported languages: all`.
+
 ### Step 4: Register Your Handler
 
 Add one line to register your handler in `pkg/lang/registry.go`:

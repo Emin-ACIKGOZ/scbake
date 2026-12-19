@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	npmCmd          = "npm"
 	packageJSONFile = "package.json"
 	packageLockFile = "package-lock.json"
 	nodeModulesDir  = "node_modules"
@@ -24,6 +25,15 @@ type Handler struct{}
 
 // TemplateFS implements templates.TemplateFSProvider.
 func (h *Handler) TemplateFS() embed.FS { return templates }
+
+var metadata = types.TemplateMetadata{
+	Description:        "Add ESLint configuration and dependencies for Svelte",
+	SupportedLanguages: []string{"svelte"},
+	RequiredBinaries:   []string{npmCmd},
+}
+
+// TemplateMetadata implements templates.MetadataProvider.
+func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
 
 // GetTasks returns the plan to add ESLint configuration and dependencies for Svelte.
 func (h *Handler) GetTasks(_ string, _, _ string) ([]types.Task, error) {
@@ -50,7 +60,7 @@ func (h *Handler) GetTasks(_ string, _, _ string) ([]types.Task, error) {
 	// created tree, but pre-existing contents are not snapshotted because
 	// backing up dependency trees is intentionally out of scope.
 	plan = append(plan, &tasks.ExecCommandTask{
-		Cmd: "npm",
+		Cmd: npmCmd,
 		Args: []string{
 			"install",
 			"--save-dev",
@@ -69,7 +79,7 @@ func (h *Handler) GetTasks(_ string, _, _ string) ([]types.Task, error) {
 
 	// Task 3: Add robust 'lint' and 'lint:fix' scripts to package.json
 	plan = append(plan, &tasks.ExecCommandTask{
-		Cmd: "npm",
+		Cmd: npmCmd,
 		Args: []string{
 			"pkg",
 			"set",

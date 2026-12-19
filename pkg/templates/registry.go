@@ -56,6 +56,30 @@ type TemplateFSProvider interface {
 	TemplateFS() embed.FS
 }
 
+// MetadataProvider is an optional interface a Handler can implement to expose
+// discovery metadata such as its description, supported languages, required
+// binaries and flags, and --set keys. Handlers that do not implement it are
+// listed without metadata and treated as language-agnostic.
+type MetadataProvider interface {
+	Handler
+	// TemplateMetadata returns the template's discovery metadata.
+	TemplateMetadata() types.TemplateMetadata
+}
+
+// Compile-time guards: every built-in template must publish discovery metadata.
+var (
+	_ MetadataProvider = (*makefile.Handler)(nil)
+	_ MetadataProvider = (*cighub.Handler)(nil)
+	_ MetadataProvider = (*editorconfig.Handler)(nil)
+	_ MetadataProvider = (*golinter.Handler)(nil)
+	_ MetadataProvider = (*mavenlinter.Handler)(nil)
+	_ MetadataProvider = (*sveltelinter.Handler)(nil)
+	_ MetadataProvider = (*community.Handler)(nil)
+	_ MetadataProvider = (*compliance.Handler)(nil)
+	_ MetadataProvider = (*devcontainer.Handler)(nil)
+	_ MetadataProvider = (*git.Handler)(nil)
+)
+
 var (
 	handlersLock sync.RWMutex
 	handlers     = map[string]Handler{
@@ -111,6 +135,23 @@ func GetSchema(tmplName string) (*embed.FS, string, error) {
 	fs := sp.SchemaFS()
 	path := sp.SchemaPath()
 	return &fs, path, nil
+}
+
+// GetMetadata returns the descriptive metadata for tmplName. A handler that
+// does not implement MetadataProvider yields zero metadata so custom templates
+// remain visible without requiring the optional interface.
+func GetMetadata(tmplName string) (types.TemplateMetadata, error) {
+	handlersLock.RLock()
+	defer handlersLock.RUnlock()
+
+	h, ok := handlers[tmplName]
+	if !ok {
+		return types.TemplateMetadata{}, fmt.Errorf("unknown template: %s", util.Sanitize(tmplName))
+	}
+	if mp, ok := h.(MetadataProvider); ok {
+		return mp.TemplateMetadata(), nil
+	}
+	return types.TemplateMetadata{}, nil
 }
 
 // ListTemplates returns the sorted names of all supported templates.

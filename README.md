@@ -755,6 +755,11 @@ Lists available or applied resources.
 scbake list [langs|templates|projects]
 ```
 
+`list templates` prints each tooling template's description and supported
+languages, plus any declared required binaries, required flags, and `--set`
+keys. Language-agnostic or custom templates without metadata show
+`supported languages: all`.
+
 ### Monorepo Management
 
 `scbake` is natively monorepo-aware. It walks up from the target path to find the nearest `scbake.toml` or `.git` folder, allowing you to manage a fleet of projects from a single central manifest.
