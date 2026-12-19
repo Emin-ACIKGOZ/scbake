@@ -130,6 +130,122 @@ func ValidateVersion(version string) error {
 	return nil
 }
 
+// ValidatePin reports whether digest is a lowercase hexadecimal SHA-256
+// template-tree digest. Pins are trusted values stored out of band (registry
+// config or supplied explicitly at pull time) and enforced before a downloaded
+// template is cached and on every resolution.
+func ValidatePin(digest string) error {
+	const pinHexLen = sha256.Size * 2
+	if len(digest) != pinHexLen {
+		return fmt.Errorf("sha256 digest must be %d lowercase hex characters", pinHexLen)
+	}
+	for i := 0; i < len(digest); i++ {
+		c := digest[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return errors.New("sha256 digest must be lowercase hexadecimal")
+		}
+	}
+	return nil
+}
+
+func validatePins(pins map[string]string) error {
+	for templateName, digest := range pins {
+		if err := ValidateName(templateName); err != nil {
+			return fmt.Errorf("invalid pinned template name %q: %w", util.Sanitize(templateName), err)
+		}
+		if err := ValidatePin(digest); err != nil {
+			return fmt.Errorf("invalid pin for template %q: %w", util.Sanitize(templateName), err)
+		}
+	}
+	return nil
+}
+
+func clonePins(pins map[string]string) map[string]string {
+	if pins == nil {
+		return nil
+	}
+	out := make(map[string]string, len(pins))
+	for k, v := range pins {
+		out[k] = v
+	}
+	return out
+}
+
+// RegistryPolicy is the trusted, token-free registry policy used by template
+// resolution: configured source identity, order, and per-template SHA-256 pins.
+// A cached template is rendered only when its tree hash matches a configured
+// pin and its manifest identifies the same template, version, and download URL.
+type RegistryPolicy struct {
+	Name    string
+	URL     string
+	Version string
+	Pins    map[string]string
+}
+
+// NewRegistryPolicy copies the non-secret registry fields needed for
+// resolution. Tokens never enter resolution policy.
+func NewRegistryPolicy(r Registry) RegistryPolicy {
+	return RegistryPolicy{
+		Name:    r.Name,
+		URL:     r.URL,
+		Version: r.Version,
+		Pins:    clonePins(r.Pins),
+	}
+}
+
+// PoliciesFromRegistries converts configured registries to resolution policies
+// in insertion (precedence) order.
+func PoliciesFromRegistries(registries []Registry) []RegistryPolicy {
+	policies := make([]RegistryPolicy, 0, len(registries))
+	for _, r := range registries {
+		policies = append(policies, NewRegistryPolicy(r))
+	}
+	return policies
+}
+
+// DefaultPoliciesForCache returns resolution policies from the process's
+// configured registries when cacheDir is the configured default cache root.
+// It lets direct ReadTemplate callers (including custom handlers that only
+// receive registry names) resolve through configured pins without trusting
+// cache-local metadata; a different cache root or unreadable config returns nil
+// and disables the registry tier (fail closed).
+func DefaultPoliciesForCache(cacheDir string, names []string) []RegistryPolicy {
+	if cacheDir == "" || len(names) == 0 {
+		return nil
+	}
+	m, err := NewManager()
+	if err != nil {
+		return nil
+	}
+	if filepath.Clean(m.CacheDir()) == "" || filepath.Clean(m.CacheDir()) != filepath.Clean(cacheDir) {
+		return nil
+	}
+	return policiesForConfiguredNames(m.List(), names)
+}
+
+func policiesForConfiguredNames(registries []Registry, names []string) []RegistryPolicy {
+	byName := make(map[string]Registry, len(registries))
+	for _, r := range registries {
+		if _, exists := byName[r.Name]; !exists {
+			byName[r.Name] = r
+		}
+	}
+	policies := make([]RegistryPolicy, 0, len(names))
+	seen := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		r, ok := byName[name]
+		if !ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		policies = append(policies, NewRegistryPolicy(r))
+	}
+	return policies
+}
+
 // validateNameForm rejects names whose shape makes them unsafe as a single path
 // segment: empty, the special entries "." and "..", or anything containing a
 // path separator or drive syntax.
@@ -263,6 +379,11 @@ type Registry struct {
 	Token        string `json:"token,omitempty"`
 	Version      string `json:"version,omitempty"`
 	Subdirectory string `json:"subdirectory,omitempty"`
+	// Pins maps a template name to the trusted lowercase SHA-256 tree digest
+	// required before that template's downloaded content is cached and on every
+	// registry-cache resolution. Pins are intentionally stored in config, not
+	// beside the cache content.
+	Pins map[string]string `json:"pins,omitempty"`
 }
 
 // Config manages the list of known registries.
@@ -320,6 +441,11 @@ func (m *Manager) load() error {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return fmt.Errorf("parsing registry config: %w", util.SanitizeError(err))
+	}
+	for _, r := range cfg.Registries {
+		if err := validatePins(r.Pins); err != nil {
+			return fmt.Errorf("invalid registry config for %q: %w", util.Sanitize(r.Name), err)
+		}
 	}
 	m.config = cfg
 	return nil
@@ -551,6 +677,12 @@ func (m *Manager) findRegistryIndex(name string) (int, bool) {
 
 // Add registers a new registry with optional token, version, and subdirectory.
 func (m *Manager) Add(name, url, token, version, subdirectory string) error {
+	return m.AddWithPins(name, url, token, version, subdirectory, nil)
+}
+
+// AddWithPins registers a new registry with optional initial per-template
+// digest pins. Pins are validated before the config is saved.
+func (m *Manager) AddWithPins(name, url, token, version, subdirectory string, pins map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -559,6 +691,9 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 	}
 	if err := ValidateVersion(version); err != nil {
 		return fmt.Errorf("invalid registry version: %w", err)
+	}
+	if err := validatePins(pins); err != nil {
+		return err
 	}
 
 	lock, err := m.lockConfig()
@@ -586,7 +721,132 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 		Token:        token,
 		Version:      version,
 		Subdirectory: subdirectory,
+		Pins:         clonePins(pins),
 	})
+	m.config = Config{Registries: registries}
+	if err := m.save(); err != nil {
+		if !isDurabilityWarning(err) {
+			m.config = previous
+		}
+		return err
+	}
+	return nil
+}
+
+// Pin sets or rotates the trusted SHA-256 tree digest for templateName in the
+// named registry's config. Existing cache content that does not match the new
+// pin becomes inert on resolution until it is re-pulled and verified.
+func (m *Manager) Pin(registryName, templateName, digest string) error {
+	if err := ValidateName(registryName); err != nil {
+		return fmt.Errorf("invalid registry name: %w", err)
+	}
+	if err := ValidateName(templateName); err != nil {
+		return fmt.Errorf("invalid template name: %w", err)
+	}
+	if err := ValidatePin(digest); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	lock, err := m.lockConfig()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+
+	idx, ok := m.findRegistryIndex(registryName)
+	if !ok {
+		return fmt.Errorf("registry %q not found", registryName)
+	}
+	previous := m.config
+	registries := make([]Registry, len(previous.Registries))
+	copy(registries, previous.Registries)
+	pins := clonePins(registries[idx].Pins)
+	if pins == nil {
+		pins = make(map[string]string, 1)
+	}
+	pins[templateName] = digest
+	registries[idx].Pins = pins
+	m.config = Config{Registries: registries}
+	if err := m.save(); err != nil {
+		if !isDurabilityWarning(err) {
+			m.config = previous
+		}
+		return err
+	}
+	return nil
+}
+
+// installPinIfCompatible atomically installs a first pin only when the named
+// registry still matches the source identity observed by the pull and no
+// conflicting pin has appeared. It runs under the config lock so concurrent
+// rotations or first pulls cannot silently overwrite each other. A committed
+// durability warning is returned as-is after the pin change is visible.
+func (m *Manager) installPinIfCompatible(
+	registryName, templateName, expectedURL, expectedVersion, expectedSubdirectory, digest string,
+) error {
+	if err := validatePinInstallArgs(registryName, templateName, digest); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	lock, err := m.lockConfig()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Release() }()
+
+	idx, ok := m.findRegistryIndex(registryName)
+	if !ok {
+		return fmt.Errorf("registry %q not found", registryName)
+	}
+	return m.installPinLocked(idx, registryName, templateName, expectedURL, expectedVersion, expectedSubdirectory, digest)
+}
+
+func validatePinInstallArgs(registryName, templateName, digest string) error {
+	if err := ValidateName(registryName); err != nil {
+		return fmt.Errorf("invalid registry name: %w", err)
+	}
+	if err := ValidateName(templateName); err != nil {
+		return fmt.Errorf("invalid template name: %w", err)
+	}
+	return ValidatePin(digest)
+}
+
+func (m *Manager) installPinLocked(
+	idx int, registryName, templateName, expectedURL, expectedVersion, expectedSubdirectory, digest string,
+) error {
+	registry := m.config.Registries[idx]
+	if registry.URL != expectedURL || registry.Version != expectedVersion || registry.Subdirectory != expectedSubdirectory {
+		return fmt.Errorf(
+			"registry %q changed while pulling template %q; refusing to install a pin for a different source (retry the pull)",
+			util.Sanitize(registryName), util.Sanitize(templateName))
+	}
+	existing := registry.Pins[templateName]
+	if existing == digest {
+		return nil
+	}
+	if existing != "" {
+		return fmt.Errorf(
+			"template %q in registry %q is already pinned to sha256 %s; refusing to overwrite with sha256 %s "+
+				"(rotate explicitly with 'scbake template pin %s --registry %s --sha256 <digest>')",
+			util.Sanitize(templateName), util.Sanitize(registryName), existing, digest,
+			util.Sanitize(templateName), util.Sanitize(registryName))
+	}
+
+	previous := m.config
+	registries := make([]Registry, len(previous.Registries))
+	copy(registries, previous.Registries)
+	pins := clonePins(registry.Pins)
+	if pins == nil {
+		pins = make(map[string]string, 1)
+	}
+	pins[templateName] = digest
+	registries[idx].Pins = pins
 	m.config = Config{Registries: registries}
 	if err := m.save(); err != nil {
 		if !isDurabilityWarning(err) {
@@ -644,6 +904,7 @@ func (m *Manager) Get(name string) *Registry {
 				Token:        r.Token,
 				Version:      r.Version,
 				Subdirectory: r.Subdirectory,
+				Pins:         clonePins(r.Pins),
 			}
 		}
 	}
@@ -1067,7 +1328,10 @@ func (m *Manager) List() []Registry {
 	defer m.mu.Unlock()
 
 	out := make([]Registry, len(m.config.Registries))
-	copy(out, m.config.Registries)
+	for i, r := range m.config.Registries {
+		out[i] = r
+		out[i].Pins = clonePins(r.Pins)
+	}
 	return out
 }
 

@@ -66,7 +66,7 @@ with the same language/template selection and path.`,
 			return err
 		}
 
-		cacheDir, registryNames := registryPolicy()
+		cacheDir, registryNames, registryPolicies := registryPolicy()
 		rc := core.RunContext{
 			TargetPath:          absPath,
 			ManifestPathArg:     manifestPathArg,
@@ -77,6 +77,7 @@ with the same language/template selection and path.`,
 			TemplateDir:         resolvedTemplateDir,
 			RegistryCacheDir:    cacheDir,
 			RegistryNames:       registryNames,
+			RegistryPolicies:    registryPolicies,
 			Ctx:                 cmd.Context(),
 			AllowAncestorSearch: allowAncestorSearch,
 		}

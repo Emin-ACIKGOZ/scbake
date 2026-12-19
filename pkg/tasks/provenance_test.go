@@ -88,17 +88,19 @@ func TestResolveTemplateProvenanceRegistryVersion(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	cacheDir := t.TempDir()
+	pin := testTreeDigest(t, map[string]string{"testdata/simple.tpl": "from registry"})
 	m := templateregistry.NewManagerWithPaths(filepath.Join(t.TempDir(), "registries.json"), cacheDir)
-	if err := m.Add("acme", srv.URL, "", "1.2.0", ""); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := m.AddWithPins("acme", srv.URL, "", "1.2.0", "", map[string]string{"go-api": pin}); err != nil {
+		t.Fatalf("AddWithPins: %v", err)
 	}
 	if err := m.Pull("acme", "go-api"); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
+	policy := templateregistry.NewRegistryPolicy(*m.Get("acme"))
 
-	got, err := ResolveTemplateProvenance(testEmbedFS, "go-api", "", cacheDir, []string{"acme"}, "")
+	got, err := ResolveTemplateProvenanceWithPolicies(testEmbedFS, "go-api", "", cacheDir, []templateregistry.RegistryPolicy{policy}, "")
 	if err != nil {
-		t.Fatalf("ResolveTemplateProvenance: %v", err)
+		t.Fatalf("ResolveTemplateProvenanceWithPolicies: %v", err)
 	}
 	if !strings.HasPrefix(got, "registry:acme@1.2.0#") {
 		t.Fatalf("source = %q, want registry:acme@1.2.0#<identity>", got)
@@ -107,8 +109,9 @@ func TestResolveTemplateProvenanceRegistryVersion(t *testing.T) {
 		t.Fatalf("Parse(%q): %v", got, err)
 	}
 
-	// An unconfigured registry is not consulted, so provenance stays built-in.
-	unconfigured, err := ResolveTemplateProvenance(testEmbedFS, "go-api", "", cacheDir, []string{"other"}, "")
+	// An unconfigured/foreign policy is not consulted, so provenance stays built-in.
+	other := templateregistry.RegistryPolicy{Name: "other", URL: "https://other.example/v1", Pins: policy.Pins}
+	unconfigured, err := ResolveTemplateProvenanceWithPolicies(testEmbedFS, "go-api", "", cacheDir, []templateregistry.RegistryPolicy{other}, "")
 	if err != nil {
 		t.Fatalf("ResolveTemplateProvenance(unconfigured): %v", err)
 	}
@@ -126,17 +129,19 @@ func TestResolveTemplateProvenanceUnversionedRegistryIdentity(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	cacheDir := t.TempDir()
+	pin := testTreeDigest(t, map[string]string{"testdata/simple.tpl": "from registry"})
 	m := templateregistry.NewManagerWithPaths(filepath.Join(t.TempDir(), "registries.json"), cacheDir)
-	if err := m.Add("acme", srv.URL, "", "", ""); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := m.AddWithPins("acme", srv.URL, "", "", "", map[string]string{"go-api": pin}); err != nil {
+		t.Fatalf("AddWithPins: %v", err)
 	}
 	if err := m.Pull("acme", "go-api"); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
+	policy := templateregistry.NewRegistryPolicy(*m.Get("acme"))
 
-	got, err := ResolveTemplateProvenance(testEmbedFS, "go-api", "", cacheDir, []string{"acme"}, "")
+	got, err := ResolveTemplateProvenanceWithPolicies(testEmbedFS, "go-api", "", cacheDir, []templateregistry.RegistryPolicy{policy}, "")
 	if err != nil {
-		t.Fatalf("ResolveTemplateProvenance: %v", err)
+		t.Fatalf("ResolveTemplateProvenanceWithPolicies: %v", err)
 	}
 	if !strings.HasPrefix(got, "registry:acme@#") {
 		t.Fatalf("source = %q, want registry:acme@#<identity>", got)
@@ -155,13 +160,15 @@ func TestResolveTemplateProvenanceMixedOverrideAndRegistry(t *testing.T) { //nol
 	t.Cleanup(srv.Close)
 
 	cacheDir := t.TempDir()
+	pin := testTreeDigest(t, map[string]string{"testdata/multi-two.tpl": "registry v1"})
 	m := templateregistry.NewManagerWithPaths(filepath.Join(t.TempDir(), "registries.json"), cacheDir)
-	if err := m.Add("acme", srv.URL, "", "v1", ""); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := m.AddWithPins("acme", srv.URL, "", "v1", "", map[string]string{"multi": pin}); err != nil {
+		t.Fatalf("AddWithPins: %v", err)
 	}
 	if err := m.Pull("acme", "multi"); err != nil {
 		t.Fatalf("Pull: %v", err)
 	}
+	policy := templateregistry.NewRegistryPolicy(*m.Get("acme"))
 
 	overrideDir := t.TempDir()
 	overridePath := filepath.Join(overrideDir, "testdata", "multi-one.tpl")
@@ -173,7 +180,7 @@ func TestResolveTemplateProvenanceMixedOverrideAndRegistry(t *testing.T) { //nol
 	}
 
 	root := t.TempDir()
-	got, err := ResolveTemplateProvenance(multiEmbedFS, "multi", overrideDir, cacheDir, []string{"acme"}, root)
+	got, err := ResolveTemplateProvenanceWithPolicies(multiEmbedFS, "multi", overrideDir, cacheDir, []templateregistry.RegistryPolicy{policy}, root)
 	if err != nil {
 		t.Fatalf("ResolveTemplateProvenance: %v", err)
 	}

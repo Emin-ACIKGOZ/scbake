@@ -37,7 +37,7 @@ func TestIssue138_ResolverIgnoresUnconfiguredRegistry(t *testing.T) {
 	cacheDir := t.TempDir()
 	issue138SeedEntry(t, cacheDir, "team", "go-api", "main.go.tpl", "from team")
 
-	got, registry := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"other"})
+	got, registry := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"other"}))
 	if got != "" || registry != "" {
 		t.Errorf("unconfigured registry was consulted: got (%q, %q), want empty", got, registry)
 	}
@@ -55,7 +55,7 @@ func TestIssue138_ResolverEmptyAllowlistFailsClosed(t *testing.T) {
 		"empty": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, registry := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", allow)
+			got, registry := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", allow))
 			if got != "" || registry != "" {
 				t.Errorf("empty allowlist scanned the cache: got (%q, %q), want empty", got, registry)
 			}
@@ -79,13 +79,13 @@ func TestIssue138_ResolverConfigOrderPrecedence(t *testing.T) {
 	// configured order wins.
 	issue138WriteOrder(t, cacheDir, "zeta", "alpha")
 
-	got, registry := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"alpha", "zeta"})
+	got, registry := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"alpha", "zeta"}))
 	if got != alpha || registry != "alpha" {
 		t.Errorf("configured-order precedence: got (%q, %q), want (%q, %q)", got, registry, alpha, "alpha")
 	}
 
 	// Reversing the allowlist reverses precedence, still ignoring the order file.
-	got, registry = ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"zeta", "alpha"})
+	got, registry = ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"zeta", "alpha"}))
 	if got != zeta || registry != "zeta" {
 		t.Errorf("reversed allowlist precedence: got (%q, %q), want (%q, %q)", got, registry, zeta, "zeta")
 	}
@@ -108,14 +108,14 @@ func TestIssue138_ResolverConfigOrderPrecedence(t *testing.T) {
 
 	// The order file claims alpha first; the configured order (zeta, alpha) wins.
 	issue138WriteOrder(t, cacheDir, "alpha", "zeta")
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", names); got != zeta || reg != "zeta" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", names)); got != zeta || reg != "zeta" {
 		t.Errorf("manager-order precedence: got (%q, %q), want (%q, %q)", got, reg, zeta, "zeta")
 	}
 
 	// Reversing the manager-derived allowlist reverses precedence, still
 	// ignoring the order file.
 	reversed := []string{names[1], names[0]}
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", reversed); got != alpha || reg != "alpha" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", reversed)); got != alpha || reg != "alpha" {
 		t.Errorf("reversed manager order: got (%q, %q), want (%q, %q)", got, reg, alpha, "alpha")
 	}
 }
@@ -127,7 +127,7 @@ func TestIssue138_ResolverNameIsTheSupplyingRegistry(t *testing.T) {
 	issue138SeedEntry(t, cacheDir, "alpha", "go-api", "only.tpl", "only alpha has this file")
 	issue138SeedEntry(t, cacheDir, "beta", "go-api", "main.go.tpl", "from beta")
 
-	got, registry := ResolveCacheEntry(cacheDir, "go-api", "only.tpl", []string{"beta", "alpha"})
+	got, registry := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "only.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"beta", "alpha"}))
 	want := filepath.Join(cacheDir, "alpha", "go-api", "only.tpl")
 	if got != want || registry != "alpha" {
 		t.Errorf("got (%q, %q), want (%q, %q)", got, registry, want, "alpha")

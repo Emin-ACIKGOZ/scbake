@@ -18,13 +18,20 @@ import (
 // in a generated project proves the registry cache supplied the file.
 const issue138Marker = "# REGISTRY"
 
+const issue138Editorconfig = "root = true\n" + issue138Marker + "\n"
+
+func issue138EditorconfigPin(t *testing.T) string {
+	t.Helper()
+	return templateTreeDigest(t, map[string]string{".editorconfig.tpl": issue138Editorconfig})
+}
+
 // issue138RegistryServer serves a small editorconfig template tarball over
 // loopback. httptest picks a free port and the server is always closed.
 func issue138RegistryServer(t *testing.T) *httptest.Server {
 	t.Helper()
 
 	archive := testutil.CreateTarGz(map[string]string{
-		".editorconfig.tpl": "root = true\n" + issue138Marker + "\n",
+		".editorconfig.tpl": issue138Editorconfig,
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +108,7 @@ func TestIssue138_RemovedRegistryDoesNotShadowBuiltin(t *testing.T) {
 	srv := issue138RegistryServer(t)
 
 	issue138MustRun(t, "template", "registry", "add", "team", srv.URL)
-	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team")
+	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team", "--sha256", issue138EditorconfigPin(t))
 
 	teamCache := issue138RegistryCacheDir(t, "team")
 	if _, err := os.Stat(teamCache); err != nil {
@@ -125,7 +132,7 @@ func TestIssue138_RemovedRegistryShadowWhileAnotherConfigured(t *testing.T) {
 	issue138MustRun(t, "template", "registry", "add", "team", srv.URL)
 	// A second registry that stays configured; its URL is never contacted.
 	issue138MustRun(t, "template", "registry", "add", "other", "http://127.0.0.1:1")
-	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team")
+	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team", "--sha256", issue138EditorconfigPin(t))
 
 	teamCache := issue138RegistryCacheDir(t, "team")
 	otherCache := issue138RegistryCacheDir(t, "other")
@@ -152,7 +159,7 @@ func TestIssue138_CacheWithoutConfigDoesNotShadowBuiltin(t *testing.T) {
 	srv := issue138RegistryServer(t)
 
 	issue138MustRun(t, "template", "registry", "add", "team", srv.URL)
-	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team")
+	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team", "--sha256", issue138EditorconfigPin(t))
 
 	configDir, err := os.UserConfigDir()
 	if err != nil {
@@ -184,7 +191,7 @@ func TestIssue138_UpdateAfterRemoveUsesBuiltin(t *testing.T) {
 
 	srv := issue138RegistryServer(t)
 	issue138MustRun(t, "template", "registry", "add", "team", srv.URL)
-	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team")
+	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team", "--sha256", issue138EditorconfigPin(t))
 	issue138MustRun(t, "template", "registry", "remove", "team")
 
 	t.Chdir(projectPath)
@@ -199,7 +206,7 @@ func TestIssue138_DryRunNamesSource(t *testing.T) {
 	srv := issue138RegistryServer(t)
 
 	issue138MustRun(t, "template", "registry", "add", "team", srv.URL)
-	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team")
+	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team", "--sha256", issue138EditorconfigPin(t))
 
 	before := issue138MustRun(t, "new", "issue138-e1", "--with", "editorconfig", "--dry-run")
 	if !strings.Contains(before, "registry: team") {

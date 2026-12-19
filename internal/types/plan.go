@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"scbake/internal/filesystem/transaction"
+	"scbake/internal/templateregistry"
 	"strings"
 )
 
@@ -85,6 +86,11 @@ type TaskContext struct {
 	// resolution is limited to these names; an empty set disables the registry
 	// tier (fail closed).
 	RegistryNames []string
+
+	// RegistryPolicies carries the trusted per-template SHA-256 pins and
+	// configured source identity (name, URL, version) for registry resolution.
+	// Registry cache content is never rendered without a matching policy pin.
+	RegistryPolicies []templateregistry.RegistryPolicy
 
 	// Tx is the active filesystem transaction manager.
 	// If nil, tasks perform operations without safety tracking (legacy/testing mode).
@@ -214,4 +220,13 @@ type DryRunVerbProvider interface {
 // execution time, where the allowlist is already available.
 type RegistryAwareHandler interface {
 	GetTasksWithRegistries(targetPath, templateDir, registryCacheDir string, registries []string) ([]Task, error)
+}
+
+// RegistryPolicyHandler is the preferred registry-aware handler interface. It
+// receives the full trusted registry policies (including per-template digest
+// pins and source identity) so plan-time template resolution can enforce the
+// same contract as execution-time resolution. Core prefers this over
+// RegistryAwareHandler when both are implemented.
+type RegistryPolicyHandler interface {
+	GetTasksWithRegistryPolicies(targetPath, templateDir, registryCacheDir string, policies []templateregistry.RegistryPolicy) ([]Task, error)
 }

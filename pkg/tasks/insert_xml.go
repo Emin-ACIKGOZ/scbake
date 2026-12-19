@@ -27,6 +27,11 @@ type InsertXMLTask struct {
 	// XMLContent is the XML fragment to insert (must be valid element content)
 	XMLContent string
 
+	// BuildFileWarning is an optional terminal-safe warning emitted when a
+	// registry override supplies build-file content that differs from the
+	// embedded default. Handlers set it from RegistryBuildFileOverrideWarning.
+	BuildFileWarning string
+
 	Desc string
 
 	TaskPrio int
@@ -124,12 +129,14 @@ func (t *InsertXMLTask) deferredInsertPlan(
 // Validate checks the target path, element path, file content, and insertion
 // point without tracking or writing.
 func (t *InsertXMLTask) Validate(tc types.TaskContext) error {
+	t.emitBuildFileWarning()
 	_, err := t.prepareInsert(tc)
 	return err
 }
 
 // Execute performs the XML insertion with safety checks and transaction tracking.
 func (t *InsertXMLTask) Execute(tc types.TaskContext) error {
+	t.emitBuildFileWarning()
 	plan, err := t.prepareInsert(tc)
 	if err != nil {
 		return err
@@ -154,6 +161,12 @@ func (t *InsertXMLTask) Execute(tc types.TaskContext) error {
 	}
 
 	return t.insertAndWrite(tc, plan.absPath, plan.spliced)
+}
+
+func (t *InsertXMLTask) emitBuildFileWarning() {
+	if t.BuildFileWarning != "" {
+		fmt.Fprint(os.Stderr, t.BuildFileWarning)
+	}
 }
 
 // insertAndWrite records the intended bytes for rollback and writes the content

@@ -46,9 +46,11 @@ func TestRegistryPullEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWd) })
 	_ = os.Chdir(tmpDir)
 
-	archive := testutil.CreateTarGz(map[string]string{
+	files := map[string]string{
 		".editorconfig.tpl": "root = true\n[*]\nindent_style = registry_override\n",
-	})
+	}
+	pin := templateTreeDigest(t, files)
+	archive := testutil.CreateTarGz(files)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".tar.gz") {
@@ -66,7 +68,7 @@ func TestRegistryPullEndToEnd(t *testing.T) {
 		t.Fatalf("add registry: %v\n%s", err, out)
 	}
 
-	out, err = runCLI("template", "pull", "editorconfig", "--registry", "testreg")
+	out, err = runCLI("template", "pull", "editorconfig", "--registry", "testreg", "--sha256", pin)
 	if err != nil {
 		t.Fatalf("pull template: %v\n%s", err, out)
 	}
@@ -97,9 +99,11 @@ func TestRegistryPull_WithVersion(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWd) })
 	_ = os.Chdir(tmpDir)
 
-	archive := testutil.CreateTarGz(map[string]string{
+	files := map[string]string{
 		"makefile.tpl": "REGISTRY_OVERRIDE_MAKEFILE:\n\t@echo overridden\n",
-	})
+	}
+	pin := templateTreeDigest(t, files)
+	archive := testutil.CreateTarGz(files)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, ".tar.gz") {
@@ -117,7 +121,7 @@ func TestRegistryPull_WithVersion(t *testing.T) {
 		t.Fatalf("add registry: %v\n%s", err, out)
 	}
 
-	out, err = runCLI("template", "pull", "makefile", "--registry", "verreg")
+	out, err = runCLI("template", "pull", "makefile", "--registry", "verreg", "--sha256", pin)
 	if err != nil {
 		t.Fatalf("pull template: %v\n%s", err, out)
 	}
@@ -143,8 +147,12 @@ func TestRegistryPull_WithSubdirectory(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWd) })
 	_ = os.Chdir(tmpDir)
 
+	promotedFiles := map[string]string{
+		".editorconfig.tpl": "root = true\n[*]\nindent_style = subdir_override\n",
+	}
+	pin := templateTreeDigest(t, promotedFiles)
 	archive := testutil.CreateTarGz(map[string]string{
-		"scbake-template/.editorconfig.tpl": "root = true\n[*]\nindent_style = subdir_override\n",
+		"scbake-template/.editorconfig.tpl": promotedFiles[".editorconfig.tpl"],
 	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -163,7 +171,7 @@ func TestRegistryPull_WithSubdirectory(t *testing.T) {
 		t.Fatalf("add registry: %v\n%s", err, out)
 	}
 
-	out, err = runCLI("template", "pull", "editorconfig", "--registry", "subreg")
+	out, err = runCLI("template", "pull", "editorconfig", "--registry", "subreg", "--sha256", pin)
 	if err != nil {
 		t.Fatalf("pull template: %v\n%s", err, out)
 	}

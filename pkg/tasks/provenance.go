@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"scbake/internal/provenance"
+	"scbake/internal/templateregistry"
 	"scbake/internal/version"
 	"sort"
 	"strings"
@@ -27,6 +28,21 @@ func ResolveTemplateProvenance(
 	registries []string,
 	rootPath string,
 ) (string, error) {
+	return ResolveTemplateProvenanceWithPolicies(
+		efs, templateName, overrideDir, registryCacheDir,
+		templateregistry.DefaultPoliciesForCache(registryCacheDir, registries), rootPath)
+}
+
+// ResolveTemplateProvenanceWithPolicies is ResolveTemplateProvenance using
+// explicit trusted registry policies (including per-template digest pins and
+// configured source identity). Registry provenance is resolved only against
+// these trusted policies.
+func ResolveTemplateProvenanceWithPolicies(
+	efs embed.FS,
+	templateName, overrideDir, registryCacheDir string,
+	policies []templateregistry.RegistryPolicy,
+	rootPath string,
+) (string, error) {
 	paths, err := embeddedTemplatePaths(efs)
 	if err != nil {
 		return "", err
@@ -37,7 +53,7 @@ func ResolveTemplateProvenance(
 
 	var sources sourceAccumulator
 	for _, tplPath := range paths {
-		_, src, readErr := readTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, registries)
+		_, src, _, readErr := readTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, policies, "")
 		if readErr != nil {
 			return "", fmt.Errorf("resolving template %s: %w", tplPath, readErr)
 		}
