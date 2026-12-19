@@ -1,0 +1,345 @@
+# Copyright 2025 Emin Salih Açıkgöz
+# SPDX-License-Identifier: Apache-2.0
+#
+# Nightly bounded Go fuzzing (issue #240, phased-lean conditional program).
+#
+# Scope: 13 high-value targets at 30s each on Linux. Failure artifacts and
+# automatic public triage issues are intentionally deferred until security-owner
+# approval; see docs/FUZZING.md. The job is read-only and never commits/pushes.
+name: Nightly Fuzz
+
+on:
+  schedule:
+    # Off top-of-hour UTC; scheduled workflows must exist on the default branch.
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Bounded fuzz (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          # Keep setup-go's whole-GOCACHE cache from overlapping and freezing
+          # the explicit rotating fuzz-corpus cache below.
+          cache: false
+
+      - name: Resolve fuzz paths
+        id: paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/fuzz-logs"
+          : > "${RUNNER_TEMP}/fuzz-summary.txt"
+          {
+            printf 'fuzz_dir=%s/fuzz\n' "$(go env GOCACHE)"
+            printf 'go_version=%s\n' "$(go env GOVERSION)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore fuzz corpus cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.paths.outputs.fuzz_dir }}
+          key: ${{ runner.os }}-fuzz-${{ steps.paths.outputs.go_version }}-${{ hashFiles('go.mod', 'go.sum', '.github/workflows/nightly-fuzz.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-fuzz-${{ steps.paths.outputs.go_version }}-${{ hashFiles('go.mod', 'go.sum', '.github/workflows/nightly-fuzz.yml') }}-
+
+      - name: Run bounded fuzz targets
+        id: fuzz
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          logs_dir="${RUNNER_TEMP}/fuzz-logs"
+          summary="${RUNNER_TEMP}/fuzz-summary.txt"
+          mkdir -p "$logs_dir"
+          : > "$summary"
+          failures=0
+          processed=0
+
+          record() {
+            local target="$1"
+            local pkg="$2"
+            local status="$3"
+            local rc="$4"
+            printf '%s|%s|%s|%s|%s\n' \
+              "$target" "$pkg" "$status" "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$summary"
+            printf '%s|%s|%s|rc=%s\n' "$target" "$pkg" "$status" "$rc"
+          }
+
+          fail() {
+            failures=$((failures + 1))
+          }
+
+          finalize() {
+            local rc=$?
+            trap - EXIT
+            if [ ! -s "$summary" ]; then
+              record "-" "workflow" "no-summary-entries" 1
+              fail
+            fi
+            if [ "$processed" -ne "${#scheduled[@]}" ]; then
+              record "-" "workflow" "incomplete-target-loop" 1
+              fail
+            fi
+            echo "=== Nightly fuzz summary (failures=${failures}) ==="
+            cat "$summary"
+            {
+              echo "## Nightly fuzz summary"
+              echo ""
+              echo "Failures: ${failures}"
+              echo ""
+              echo '```text'
+              cat "$summary"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [ "$failures" -gt 0 ]; then
+              echo "::error::Nightly fuzz reported ${failures} failure(s)"
+              exit 1
+            fi
+            exit "$rc"
+          }
+          trap finalize EXIT
+
+          # Initial tier (13 targets) at 30s per target. Deferred targets stay
+          # classified so the completeness gate fails closed on drift.
+          scheduled=(
+            "internal/drift FuzzDetect_RoundTrip"
+            "internal/filesystem/transaction FuzzTransactionCommitState"
+            "internal/filesystem/transaction FuzzRecoverJournalCreateHash"
+            "internal/filesystem/transaction FuzzTransactionJournalBytes"
+            "internal/manifest FuzzManifestSaveLoad"
+            "internal/manifest FuzzFindProjectRoot"
+            "internal/templateregistry FuzzResolveCacheEntry"
+            "internal/util FuzzSanitize"
+            "internal/util/fileutil FuzzSafePath"
+            "pkg/tasks FuzzSafeArchiveEntryName"
+            "pkg/tasks FuzzHashContentEOL"
+            "pkg/tasks FuzzInsertXMLElement"
+            "pkg/tasks FuzzGitignoreIgnoresInternalState"
+          )
+          deferred=(
+            "internal/merge FuzzMergeIdentity"
+            "internal/schema FuzzSchemaVariableValidation"
+            "internal/util/fileutil FuzzExtractTarGz"
+            "pkg/tasks FuzzContentAlreadyPresentIdempotency"
+            "pkg/tasks FuzzValidateXML"
+            "pkg/tasks FuzzContainsNormalizedXML"
+            "pkg/templates/compliance FuzzDependabotUpdates"
+            "pkg/templates/devcontainer FuzzDevcontainerJSON"
+            "pkg/templates/makefile FuzzMakefileTestTarget"
+          )
+
+          declare -A expected=()
+          declare -A target_names=()
+
+          validate_entries() {
+            local kind="$1"
+            shift
+            local entry pkg target key other
+            for entry in "$@"; do
+              if ! [[ "$entry" =~ ^[A-Za-z0-9_./-]+[[:space:]]+Fuzz[A-Za-z0-9_]+$ ]]; then
+                echo "::error::Malformed target entry: ${entry}"
+                record "-" "$entry" "malformed-entry" 1
+                fail
+                continue
+              fi
+              pkg="${entry%% *}"
+              target="${entry##* }"
+              key="${pkg}|${target}"
+              if [ -n "${expected[$key]+x}" ]; then
+                echo "::error::Duplicate target entry: ${entry}"
+                record "$target" "$pkg" "duplicate-entry" 1
+                fail
+                continue
+              fi
+              other="${target_names[$target]:-}"
+              if [ -n "$other" ] && [ "$other" != "$key" ]; then
+                echo "::error::Duplicate target name ${target} in ${pkg} and ${other}"
+                record "$target" "$pkg" "duplicate-target-name" 1
+                fail
+                continue
+              fi
+              expected["$key"]=1
+              target_names["$target"]="$key"
+              printf 'classified: %s %s (%s)\n' "$pkg" "$target" "$kind"
+            done
+          }
+          validate_entries scheduled "${scheduled[@]}"
+          validate_entries deferred "${deferred[@]}"
+
+          # Discover source Fuzz targets and package directories.
+          declare -A discovered=()
+          declare -A discovered_pkgs=()
+          while IFS= read -r file; do
+            pkg="${file#./}"
+            pkg="${pkg%/*}"
+            if matches="$(grep -E '^func[[:space:]]+Fuzz[A-Za-z0-9_]+\(' "$file")"; then
+              discovered_pkgs["$pkg"]=1
+              while IFS= read -r line; do
+                if [[ "$line" =~ ^func[[:space:]]+(Fuzz[A-Za-z0-9_]+)\( ]]; then
+                  target="${BASH_REMATCH[1]}"
+                  discovered["${pkg}|${target}"]=1
+                fi
+              done <<< "$matches"
+            fi
+          done < <(find . -path ./.git -prune -o -name '*_test.go' -type f -print | sort)
+
+          declare -A package_set=()
+          for key in "${!expected[@]}"; do
+            package_set["${key%%|*}"]=1
+          done
+          for pkg in "${!discovered_pkgs[@]}"; do
+            package_set["$pkg"]=1
+          done
+          mapfile -t packages < <(printf '%s\n' "${!package_set[@]}" | sort)
+
+          declare -A listed=()
+          declare -A failed_packages=()
+          for pkg in "${packages[@]}"; do
+            safe_pkg="${pkg//\//_}"
+            pkg_log="${logs_dir}/package-${safe_pkg}.list.log"
+            list_out="$(go test "./${pkg}" -list '^Fuzz' 2>"$pkg_log")"
+            list_rc=$?
+            if [ "$list_rc" -ne 0 ]; then
+              echo "::error::go test -list failed for package ${pkg} (rc=${list_rc}); see ${pkg_log}"
+              record "-" "$pkg" "package-list-failed" "$list_rc"
+              fail
+              failed_packages["$pkg"]=1
+              continue
+            fi
+            while IFS= read -r line; do
+              if [[ "$line" =~ ^Fuzz[A-Za-z0-9_]+$ ]]; then
+                listed["${pkg}|${line}"]=1
+              fi
+            done <<< "$list_out"
+          done
+
+          # Compare source discovery, go test -list output, and the allowlist.
+          for key in "${!discovered[@]}"; do
+            pkg="${key%%|*}"
+            target="${key#*|}"
+            if [ -n "${failed_packages[$pkg]+x}" ]; then
+              continue
+            fi
+            if [ -z "${listed[$key]+x}" ]; then
+              echo "::error::Source target ${target} in ${pkg} missing from go test -list"
+              record "$target" "$pkg" "source-list-missing" 1
+              fail
+            fi
+          done
+          for key in "${!listed[@]}"; do
+            pkg="${key%%|*}"
+            target="${key#*|}"
+            if [ -z "${discovered[$key]+x}" ]; then
+              echo "::error::Listed target ${target} in ${pkg} has no source definition"
+              record "$target" "$pkg" "list-source-missing" 1
+              fail
+            fi
+            if [ -z "${expected[$key]+x}" ]; then
+              echo "::error::Unclassified fuzz target ${target} in ${pkg}"
+              record "$target" "$pkg" "unclassified" 1
+              fail
+            fi
+          done
+          for key in "${!expected[@]}"; do
+            pkg="${key%%|*}"
+            target="${key#*|}"
+            if [ -n "${failed_packages[$pkg]+x}" ]; then
+              continue
+            fi
+            if [ -z "${listed[$key]+x}" ]; then
+              echo "::error::Allowlisted target ${target} in ${pkg} missing from go test -list"
+              record "$target" "$pkg" "missing-or-renamed" 1
+              fail
+            fi
+          done
+
+          # Run each scheduled target individually with explicit positive flags.
+          for entry in "${scheduled[@]}"; do
+            processed=$((processed + 1))
+            pkg="${entry%% *}"
+            target="${entry##* }"
+            log="${logs_dir}/${target}.log"
+            list_log="${logs_dir}/${target}.list.log"
+            : > "$log"
+
+            listed_target="$(go test "./${pkg}" -list "^${target}$" 2>"$list_log")"
+            list_rc=$?
+            if [ -s "$list_log" ]; then
+              cat "$list_log" >> "$log"
+            fi
+            if [ "$list_rc" -ne 0 ]; then
+              echo "::error::List/compile failed for ${pkg} ${target} (rc=${list_rc})"
+              record "$target" "$pkg" "list-failed" "$list_rc"
+              fail
+              continue
+            fi
+            if ! grep -Fxq -- "$target" <<< "$listed_target"; then
+              echo "::error::Fuzz target ${target} missing or renamed in ${pkg}"
+              record "$target" "$pkg" "missing-or-renamed" 1
+              fail
+              continue
+            fi
+
+            echo "::group::Fuzz ${pkg} ${target}"
+            go test "./${pkg}" -run '^$' -fuzz "^${target}$" \
+              -fuzztime=30s -fuzzminimizetime=15s -timeout=180s \
+              2>&1 | tee -a "$log"
+            pipe_status=("${PIPESTATUS[@]}")
+            fuzz_rc="${pipe_status[0]}"
+            tee_rc="${pipe_status[1]:-0}"
+            echo "::endgroup::"
+            if [ "$fuzz_rc" -ne 0 ]; then
+              echo "::error::Fuzz target ${target} in ${pkg} failed (rc=${fuzz_rc})"
+              record "$target" "$pkg" "failed" "$fuzz_rc"
+              fail
+            elif [ "$tee_rc" -ne 0 ]; then
+              echo "::error::Log capture failed for ${target} in ${pkg} (rc=${tee_rc})"
+              record "$target" "$pkg" "log-failed" "$tee_rc"
+              fail
+            else
+              record "$target" "$pkg" "passed" 0
+            fi
+          done
+
+          if [ "$failures" -gt 0 ]; then
+            exit 1
+          fi
+
+      - name: Report fuzz corpus cache size
+        if: always()
+        shell: bash
+        env:
+          FUZZ_DIR: ${{ steps.paths.outputs.fuzz_dir }}
+        run: |
+          set -euo pipefail
+          if [ -d "$FUZZ_DIR" ]; then
+            du -sh "$FUZZ_DIR"
+          else
+            echo "No fuzz corpus cache directory at ${FUZZ_DIR}"
+          fi
+
+      - name: Save fuzz corpus cache
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.paths.outputs.fuzz_dir }}
+          key: ${{ runner.os }}-fuzz-${{ steps.paths.outputs.go_version }}-${{ hashFiles('go.mod', 'go.sum', '.github/workflows/nightly-fuzz.yml') }}-${{ github.run_id }}-${{ github.run_attempt }}
