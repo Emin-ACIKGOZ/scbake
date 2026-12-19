@@ -158,6 +158,53 @@ mv scbake /usr/local/bin/
 
 ## Commands & Usage
 
+### Manifest schema version and error behavior
+
+`scbake.toml` is a schema-versioned manifest; `scbake_version` is the manifest
+schema version, not the CLI release version. A missing or empty value defaults
+to `v0.3.0`. This release accepts only `v0.0.1`, `v0.1.0`, `v0.2.0`, and
+`v0.3.0`, each also without the optional single leading lowercase `v` (for
+example `0.3.0`); the raw spelling in the file is preserved. Every other value
+fails closed before planning or any persistent manifest, project-file, or temp
+mutation:
+
+- a newer core version (`v0.3.1`, `v0.4.0`, `v1.0.0`, `v99.0.0`, or
+  `v0.4.0-rc.1`) reports that it was created by a newer scbake and tells you to
+  upgrade;
+- a supported-shape but unlisted older version (`v0.0.0`, `v0.2.1`) reports
+  that it is not supported by this scbake;
+- malformed values (`v0.3`, `v0.3.0-alpha.1`, leading zeros, uppercase `V`,
+  whitespace, or control/format characters) report `invalid scbake_version`
+  and the expected `MAJOR.MINOR.PATCH` shape.
+
+Because scbake is pre-1.0, a manifest schema bump must update this allowlist
+alongside `DefaultSbakeVersion`, the tests, and the docs. The gate validates
+the version string only; additive fields that do not change `scbake_version`
+still follow the downgrade warning under `unmanage`. There is no `doctor`
+command and no automatic migration.
+
+A TOML decode failure (syntax, value type, duplicate key, or invalid UTF-8)
+reports bounded, sanitized parser detail plus a single-line recovery step: fix
+the TOML, restore it from version control or an external backup, or move it
+aside (this discards recorded state) and regenerate with `scbake apply` (or
+`scbake new` for a new directory). Scbake keeps no durable backup; if a run was
+interrupted, try `scbake recover`. Read, permission, missing-file, containment,
+and non-regular-file errors keep their accurate cause and are not labeled as
+corrupt TOML. A fresh-target `scbake new` creates an isolated project and does
+not load a corrupt manifest in the parent directory.
+
+Mutating commands still acquire the documented root lock before loading the
+manifest, so a busy lock keeps exit `75` precedence over manifest errors; a
+rejected load releases the lock without persistent `.scbake` residue or
+manifest changes. `apply`, `update`, and `new` do not print usage for
+runtime/domain errors (including schema, corrupt-manifest, and busy errors).
+Their genuine CLI usage errors still print usage on stderr and exit `1`:
+unknown flags, wrong argument counts, invalid `--conflict-strategy`, and
+malformed `--set key=value` syntax. `accept`, `drift`, and `unmanage` keep
+their existing silence for runtime and flag/argument errors; `recover`,
+`template`, and `help` topics keep their baseline usage behavior. `--help`
+and `-h` still exit `0` with help on stdout.
+
 ### `new`: Create a New Project
 
 Creates a new directory, bootstraps the `scbake.toml` manifest, and applies language packs and templates. 
@@ -556,7 +603,9 @@ scbake unmanage --dry-run main.go
 > detached file to a `.scbake-new` artifact instead of re-managing it, and lose
 > the recorded template and language-pack sources so a later update can resolve
 > a different template. Commit before running an older binary on a project that
-> uses these fields.
+> uses these fields. The strict `scbake_version` allowlist rejects unsupported
+> version strings, but it is not full forward-schema validation and does not
+> preserve unknown additive fields in an older manifest.
 
 
 ### `recover`: Roll Back an Interrupted Transaction
