@@ -240,7 +240,7 @@ download_file() {
         fi
 
         # Skip sleep on final attempt (no point waiting before exit)
-        if [ $attempt -lt $retries ]; then
+        if [ "$attempt" -lt "$retries" ]; then
             log_warn "Download failed, retrying in ${delay}s... (attempt $attempt/$retries)"
             sleep "$delay"
             delay=$((delay * 2))  # Exponential backoff: 1s, 2s, 4s
@@ -382,7 +382,7 @@ check_path() {
         path_sep=";"
     fi
 
-    if ! echo "${path_sep}${PATH}${path_sep}" | grep -qE "(^|${path_sep})${install_dir}(${path_sep}|$)"; then
+    if ! grep -qE "(^|${path_sep})${install_dir}(${path_sep}|$)" <<< "${path_sep}${PATH}${path_sep}"; then
         log_warn "Install directory '$install_dir' is not in your PATH"
         log_info "Add it with: export PATH=\"$install_dir:\$PATH\""
 
@@ -425,6 +425,11 @@ main() {
     # Create temporary directory
     local tmpdir
     tmpdir=$(mktemp -d) || die "Failed to create temporary directory"
+    # Expand tmpdir now: it is assigned once, and the EXIT trap needs the value
+    # both on a normal return from main (locals already unwound) and on an
+    # explicit exit (trap runs before unwinding). Single-quoting would fail
+    # under set -u or expand empty and leak the temporary directory.
+    # shellcheck disable=SC2064
     trap "rm -rf '$tmpdir'" EXIT
 
     cd "$tmpdir"

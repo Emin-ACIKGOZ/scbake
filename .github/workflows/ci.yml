@@ -36,13 +36,30 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Install ShellCheck
+        env:
+          SHELLCHECK_VERSION: v0.12.0
+          # GitHub release asset digest for shellcheck-v0.12.0.linux.x86_64.tar.xz.
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+        run: |
+          archive="shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -fsSL -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/${archive}"
+          echo "${SHELLCHECK_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/shellcheck"
+          tar -xJf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/shellcheck" --strip-components=1
+
       - name: Lint workflows
-        # Pin the linter like govulncheck. Disable the optional shellcheck and
-        # pyflakes integrations so the result does not depend on the runner
-        # image.
+        # Pin the linter like govulncheck. Use the pinned ShellCheck installed
+        # above instead of the runner image's copy; pyflakes stays disabled.
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          actionlint -shellcheck= -pyflakes= .github/workflows/*.yml
+          actionlint -shellcheck="${RUNNER_TEMP}/shellcheck/shellcheck" -pyflakes= .github/workflows/*.yml
+
+      - name: Run ShellCheck
+        # No exclusion flags: any new warning in install.sh fails the job.
+        run: |
+          "${RUNNER_TEMP}/shellcheck/shellcheck" install.sh
 
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
@@ -133,8 +150,17 @@ jobs:
             # fixtures (for example the spring curl/unzip stubs), which Windows
             # CI cannot execute. Run it on Linux/macOS only; Windows runs every
             # package except tests.
-            packages=$(go list ./... | grep -v '/tests')
-            go test -v ${packages}
+            pkg_list=$(go list ./... | grep -v '/tests')
+            packages=()
+            while IFS= read -r pkg; do
+              [ -n "$pkg" ] || continue
+              packages+=("$pkg")
+            done <<< "$pkg_list"
+            if [ "${#packages[@]}" -eq 0 ]; then
+              echo "No non-test packages found" >&2
+              exit 1
+            fi
+            go test -v "${packages[@]}"
           else
             go test -v -race ./...
           fi
