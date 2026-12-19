@@ -77,7 +77,7 @@ graph LR
   Override any embedded `.tpl` file with your own version by passing `--template-dir` or setting the `SCBAKE_TEMPLATE_DIR` environment variable. Files in the override directory shadow the compiled-in defaults, enabling team-specific customizations without recompiling. The override directory is resolved and must exist before `new`, `apply`, `update`, or `drift --repair` starts, so a stale `SCBAKE_TEMPLATE_DIR` fails those commands instead of silently falling back to the built-in templates. Manifest entries pin that override's source hash so a later update without the same `--template-dir` refuses instead of reverting to a built-in template. The hash uses the canonical override path relative to the manifest root when both share a volume (falling back to the canonical absolute path across volumes), so clones and hosts with the same layout share one identity; path casing is preserved.
 
 - **Private Template Registries**  
-  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names. Registry provenance records the supplying registry name, configured version (empty for an unversioned registry), and a verified cache identity over the tree hash and download source key. An update refuses when a re-pull or reconfiguration changes the version, name, content, or source URL unless it is explicitly reset; a literal configured version named `latest` remains distinct from an unversioned registry.
+  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names. Every registry override requires a trusted per-template SHA-256 tree digest supplied out of band (`registry add --pin`, first `pull --sha256`, or `template pin`), stored in `registries.json`; downloaded content is verified against that pin before caching, and resolution re-checks the pin, template name, configured version, and source URL against a freshly hashed cache tree. Mismatched content is rejected before caching, and stale or tampered caches fall through to the embedded default. Registry provenance records the supplying registry name, configured version (empty for an unversioned registry), and a verified cache identity over the tree hash and download source key. An update refuses when a re-pull or reconfiguration changes the version, name, content, or source URL unless it is explicitly reset; a literal configured version named `latest` remains distinct from an unversioned registry. Applying a pinned registry override whose content differs from the embedded default for a build-file template (Makefile, Maven `pom.xml` snippet, CI workflow, devcontainer, linter/build configuration, `Cargo.toml`, `go.mod`, and similar build files) emits a warning naming the registry, template, and output. The pin store, not cache metadata, is the trust root; see [docs/TEMPLATE_TRUST.md](docs/TEMPLATE_TRUST.md) for the trust model and accepted residual risk.
 
 - **Template Schema & Input Validation**  
   Every template can declare its expected inputs in a `schema.json` embedded alongside its templates. Before a single task executes, scbake validates the manifest metadata and `--set` flags against all selected templates' schemas, catching missing required variables early.
@@ -635,16 +635,37 @@ conservative residue rather than deleting unverified content.
 Define and manage remote template registries for sharing templates across teams.
 
 ```bash
-scbake template registry add <name> <url> [--token <token>] [--version <version>] [--subdirectory <dir>]
+scbake template registry add <name> <url> [--token <token>] [--version <version>] [--subdirectory <dir>] [--pin <template>=<sha256>]...
 scbake template registry remove <name>
 scbake template registry list
 ```
 
 | Command | Description |
 | :------ | :---------- |
-| `add <name> <url>` | Register a new template registry with optional auth token, default version, and archive subdirectory |
+| `add <name> <url>` | Register a new template registry with optional auth token, default version, archive subdirectory, and repeatable trusted per-template digest pins |
 | `remove <name>` | Remove a registered registry; delete its cached templates best-effort (leftover residue is retried) |
-| `list` | List all configured registries |
+| `list` | List all configured registries, including pinned template names |
+
+#### `template pin` and `template digest`: Manage Trusted Pins
+
+```bash
+scbake template pin <template> --registry <name> --sha256 <digest>
+scbake template digest <dir>
+```
+
+`template pin` sets or explicitly rotates the trusted SHA-256 tree digest for
+one template in one registry in `registries.json`. With `--dry-run`, it
+validates the inputs, registry lookup, and config writability and prints a
+`Would pin ...` preview without writing `registries.json` or creating config
+directories or lock files. `template digest` computes the deterministic tree
+digest for a trusted template directory (the same framing used by pull and
+resolution) so a publisher can announce it out of band; it requires a real
+non-empty directory containing at least one regular file at any depth and
+rejects regular files, empty directories, missing paths, and symlink inputs;
+pull validation uses the same recursive acceptance rules. Pins are enforced
+before a downloaded template is cached and on every resolution. Passing a
+mismatched `--sha256` to `template pull` fails rather than rotating a pin; use
+`template pin`.
 
 Registry config mutations (`registry add`, `registry remove`, and the internal
 `SetToken` API) serialize across processes with an exclusive advisory lock on
@@ -697,22 +718,43 @@ the lock is kernel state.
 Downloads a template archive from a registry to the local cache (`~/.cache/scbake/templates/`), making its files available as an override for `scbake new/apply`.
 
 ```bash
-scbake template pull <name> [--registry <name>]
+scbake template pull <name> [--registry <name>] [--sha256 <digest>]
 ```
 
 Only built-in tooling template and language-pack names can be pulled (see `scbake list templates` and `scbake list langs`). A registry overrides files belonging to those names; it cannot add new template or language names. Pulls only take effect for handlers that read template files: the `git`, `svelte`, and `spring` handlers currently scaffold without overridable templates.
 
 `--dry-run` is side-effect free for the registry commands.
-`template registry add|remove --dry-run` validates the same deterministic input,
-duplicate/missing registry, and config-path safety and writability conditions
-as the real command (remove also checks cache-eviction staging), but leaves
-`registries.json` and the cache untouched, and does not create the config
-directory. `template pull --dry-run` makes no network request and writes no
-cache entry: on a cache miss it prints the template, registry, and redacted URL
-it would fetch, and on a cache hit it reports that the cached copy is up to
-date. Remote availability is not checked by a dry run.
+`template registry add|remove --dry-run` and `template pin --dry-run` validate
+the same deterministic input, registry/duplicate/missing lookup, and config-path
+safety and writability conditions as the real command (remove also checks
+cache-eviction staging), but leave `registries.json` and the cache untouched,
+and do not create the config directory. `template pull --dry-run` makes no
+network request, writes no cache entry, and does not modify `registries.json`:
+on a cache miss it prints the template, registry, and redacted URL it would
+fetch, and on a cache hit it reports that the cached copy is up to date. When a
+successful pull or cached reuse would persist a newly supplied `--sha256` pin in
+`registries.json`, the preview also prints a `Would pin template ...` line; an
+already stored matching pin, conflict, or source mismatch does not advertise a
+pin write. Remote availability is not checked by a dry run.
 
 If `--registry` is omitted, all configured registries are tried in order.
+
+Every template override requires a trusted per-template SHA-256 tree digest.
+The first pull of a template needs either a pin preconfigured with
+`template registry add --pin`/`template pin`, or an out-of-band `--sha256`
+digest supplied on the command line; a pull without a pin fails before making a
+network request. Pull extraction into staging never executes archive contents.
+The staged tree is hashed (SHA-256, deterministic path/content framing) and
+verified against the trusted pin before anything is cached or recorded; a
+mismatch rejects the pull and leaves existing trusted content untouched. On
+success, a first `--sha256` pin is persisted in `registries.json`, and a sibling
+`<template>.manifest.json` records the template name, tree hash, configured
+version, and download-source key. Cache reuse and template resolution require
+the manifest name/version/source and freshly hashed tree to match the trusted
+config pin; forged cache trees/manifests, stale version/URL entries, and
+unpinned legacy caches are never rendered. See
+[docs/TEMPLATE_TRUST.md](docs/TEMPLATE_TRUST.md) for the trust boundary,
+workflow, and accepted residual risk.
 
 Only configured registries participate in resolution: a cache entry whose
 registry is absent from `registries.json` is never read. `template registry
@@ -731,10 +773,12 @@ attributed and is never removed automatically; delete it by hand while no
 registry command is running. Because resolution is config-derived, deleting
 `registries.json` or removing (or renaming) a registry entry disables that cache
 instead of letting stale content shadow an embedded template; a malformed or
-unreadable config disables the registry tier. Changing only a registry's URL,
-version, or token does not evict or invalidate existing cached content: it keeps
-resolving until `template pull` refreshes it or `registry remove` deletes it.
-Re-run `template registry add` and `template pull` to restore an override.
+unreadable config disables the registry tier. Changing a registry's URL,
+version, or pinned digest makes existing cached content inert immediately
+because resolution checks the configured source identity and pin; re-run
+`template pull` to verify and refresh the cache. Rotating only a token does not
+affect cached content. Re-run `template registry add` and `template pull` to
+restore an override.
 
 `--dry-run` names the tier that supplies each template-rendered file: `[template-dir]`,
 `[registry: <name>]`, or `[built-in]`. For example:

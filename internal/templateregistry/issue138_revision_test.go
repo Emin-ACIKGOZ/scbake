@@ -193,7 +193,7 @@ func TestIssue138Revision_OrderFileCannotAdmitUnconfigured(t *testing.T) {
 	issue138SeedEntry(t, cacheDir, "ghost", "go-api", "main.go.tpl", "ghost")
 	issue138WriteOrder(t, cacheDir, "ghost")
 
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team"}); got != "" || reg != "" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team"})); got != "" || reg != "" {
 		t.Errorf("order file admitted unconfigured registry: got (%q, %q)", got, reg)
 	}
 }

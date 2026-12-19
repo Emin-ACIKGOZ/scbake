@@ -69,7 +69,7 @@ unless --force is set, in which case scbake prints a warning and continues.`,
 			return err
 		}
 
-		cacheDir, registryNames := registryPolicy()
+		cacheDir, registryNames, registryPolicies := registryPolicy()
 		rc := core.RunContext{
 			LangFlag:            langFlag,
 			WithFlag:            withFlag,
@@ -81,6 +81,7 @@ unless --force is set, in which case scbake prints a warning and continues.`,
 			TemplateDir:         resolvedTemplateDir,
 			RegistryCacheDir:    cacheDir,
 			RegistryNames:       registryNames,
+			RegistryPolicies:    registryPolicies,
 			License:             licenseFlag,
 			CopyrightHolder:     copyrightHolderFlag,
 			SetVars:             setVars,

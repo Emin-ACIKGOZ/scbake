@@ -90,30 +90,40 @@ func TestResolveCacheEntryWithProvenanceIdentity(t *testing.T) { //nolint:cyclop
 	if err != nil {
 		t.Fatalf("hashTree: %v", err)
 	}
+	baseURL := "https://acme.example/v1"
+	baseURL2 := "https://acme.example/v2"
+	templateName := "editorconfig"
+	sourceFor := func(url, version string) string {
+		return cacheSourceKey(registryDownloadURL(url, version, templateName))
+	}
+	policyFor := func(url, version, pin string) RegistryPolicy {
+		return RegistryPolicy{Name: "acme", URL: url, Version: version, Pins: map[string]string{templateName: pin}}
+	}
 	writeManifest := func(treeHash, version, source string) {
 		t.Helper()
-		if err := writeCacheManifest(tplDir+manifestSuffix, "editorconfig", treeHash, version, source); err != nil {
+		if err := writeCacheManifest(tplDir+manifestSuffix, templateName, treeHash, version, source); err != nil {
 			t.Fatalf("writeCacheManifest: %v", err)
 		}
 	}
-	writeManifest(hash, "v1.2.3", "source-a")
+	writeManifest(hash, "v1.2.3", sourceFor(baseURL, "v1.2.3"))
 
-	got, registry, version, identity := ResolveCacheEntryWithProvenance(
-		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	got, registry, version, identity := ResolveCacheEntryWithPoliciesAndProvenance(
+		cacheDir, templateName, ".editorconfig.tpl", []RegistryPolicy{policyFor(baseURL, "v1.2.3", hash)})
 	if got != tplPath || registry != "acme" || version != "v1.2.3" || len(identity) != 64 {
-		t.Fatalf("ResolveCacheEntryWithProvenance = (%q, %q, %q, %q), want path, acme, v1.2.3, 64-char identity",
+		t.Fatalf("ResolveCacheEntryWithPoliciesAndProvenance = (%q, %q, %q, %q), want path, acme, v1.2.3, 64-char identity",
 			got, registry, version, identity)
 	}
-	gotPath, gotRegistry := ResolveCacheEntry(cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	gotPath, gotRegistry := ResolveCacheEntryWithPolicies(
+		cacheDir, templateName, ".editorconfig.tpl", []RegistryPolicy{policyFor(baseURL, "v1.2.3", hash)})
 	if gotPath != tplPath || gotRegistry != "acme" {
-		t.Errorf("ResolveCacheEntry = (%q, %q), want (%q, %q)", gotPath, gotRegistry, tplPath, "acme")
+		t.Errorf("ResolveCacheEntryWithPolicies = (%q, %q), want (%q, %q)", gotPath, gotRegistry, tplPath, "acme")
 	}
 
 	// The same verified tree with a different download source key changes the
 	// pinned identity.
-	writeManifest(hash, "v1.2.3", "source-b")
-	_, _, _, identityB := ResolveCacheEntryWithProvenance(
-		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	writeManifest(hash, "v1.2.3", sourceFor(baseURL2, "v1.2.3"))
+	_, _, _, identityB := ResolveCacheEntryWithPoliciesAndProvenance(
+		cacheDir, templateName, ".editorconfig.tpl", []RegistryPolicy{policyFor(baseURL2, "v1.2.3", hash)})
 	if identityB == identity || len(identityB) != 64 {
 		t.Fatalf("source-key change identity = %q, want a new 64-char identity", identityB)
 	}
@@ -126,17 +136,17 @@ func TestResolveCacheEntryWithProvenanceIdentity(t *testing.T) { //nolint:cyclop
 	if err != nil {
 		t.Fatalf("hashTree changed: %v", err)
 	}
-	writeManifest(changedHash, "v1.2.3", "source-b")
-	_, _, versionC, identityC := ResolveCacheEntryWithProvenance(
-		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	writeManifest(changedHash, "v1.2.3", sourceFor(baseURL2, "v1.2.3"))
+	_, _, versionC, identityC := ResolveCacheEntryWithPoliciesAndProvenance(
+		cacheDir, templateName, ".editorconfig.tpl", []RegistryPolicy{policyFor(baseURL2, "v1.2.3", changedHash)})
 	if identityC == identityB || versionC != "v1.2.3" {
 		t.Fatalf("tree change = (%q, %q), want new identity and version v1.2.3", versionC, identityC)
 	}
 
 	// An unversioned cache entry keeps an empty version plus the identity.
-	writeManifest(changedHash, "", "source-b")
-	_, _, versionU, identityU := ResolveCacheEntryWithProvenance(
-		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	writeManifest(changedHash, "", sourceFor(baseURL2, ""))
+	_, _, versionU, identityU := ResolveCacheEntryWithPoliciesAndProvenance(
+		cacheDir, templateName, ".editorconfig.tpl", []RegistryPolicy{policyFor(baseURL2, "", changedHash)})
 	if versionU != "" || identityU == "" {
 		t.Fatalf("unversioned = (%q, %q), want empty version with a manifest identity", versionU, identityU)
 	}

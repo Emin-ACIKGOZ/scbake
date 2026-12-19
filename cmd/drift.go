@@ -272,7 +272,7 @@ func repairDrift(ctx context.Context, absPath, manifestPathArg string) error {
 		return err
 	}
 
-	cacheDir, registryNames := registryPolicy()
+	cacheDir, registryNames, registryPolicies := registryPolicy()
 	var plannedWrites map[string]types.PlannedWrite
 	if dryRun {
 		plannedWrites = make(map[string]types.PlannedWrite)
@@ -287,6 +287,7 @@ func repairDrift(ctx context.Context, absPath, manifestPathArg string) error {
 		TemplateDir:         resolvedTemplateDir,
 		RegistryCacheDir:    cacheDir,
 		RegistryNames:       registryNames,
+		RegistryPolicies:    registryPolicies,
 		Ctx:                 ctx,
 		AllowAncestorSearch: allowAncestorSearch,
 		DryRunWrites:        plannedWrites,

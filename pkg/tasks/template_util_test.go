@@ -15,11 +15,31 @@ import (
 //go:embed testdata/simple.tpl
 var testEmbedFS embed.FS
 
-// pullIntoCache downloads a single-file template into registryCacheDir so the
-// registry cache holds a manifest-verified per-template entry, matching how
-// Pull/PullFromURL populate the cache. The flat/legacy layout is unverified and
-// no longer resolvable, so tests must set up the real layout.
-func pullIntoCache(t *testing.T, registryCacheDir, registryName, templateName, tplPath, content string) {
+// testTreeDigest computes the deterministic tree digest for a file map.
+func testTreeDigest(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		filePath := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(filePath), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", name, err)
+		}
+		if err := os.WriteFile(filePath, []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", name, err)
+		}
+	}
+	digest, err := templateregistry.HashTemplateTree(dir)
+	if err != nil {
+		t.Fatalf("HashTemplateTree: %v", err)
+	}
+	return digest
+}
+
+// pullIntoCache downloads a single-file template into registryCacheDir with a
+// trusted pinned digest so the registry cache holds a pinned per-template entry,
+// matching how AddWithPins/Pull populate the cache. It returns the resolution
+// policy that matches the cached content.
+func pullIntoCache(t *testing.T, registryCacheDir, registryName, templateName, tplPath, content string) templateregistry.RegistryPolicy {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -27,10 +47,15 @@ func pullIntoCache(t *testing.T, registryCacheDir, registryName, templateName, t
 	}))
 	t.Cleanup(srv.Close)
 
+	pin := testTreeDigest(t, map[string]string{tplPath: content})
 	m := templateregistry.NewManagerWithPaths(filepath.Join(t.TempDir(), "registries.json"), registryCacheDir)
-	if err := m.PullFromURL(registryName, templateName, srv.URL, ""); err != nil {
-		t.Fatalf("PullFromURL failed: %v", err)
+	if err := m.AddWithPins(registryName, srv.URL, "", "", "", map[string]string{templateName: pin}); err != nil {
+		t.Fatalf("AddWithPins failed: %v", err)
 	}
+	if err := m.Pull(registryName, templateName); err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+	return templateregistry.NewRegistryPolicy(*m.Get(registryName))
 }
 
 func TestReadTemplate_FromEmbedded(t *testing.T) {
@@ -282,14 +307,14 @@ func TestReadTemplate_RegistryCacheFallback(t *testing.T) {
 	tmpDir := t.TempDir()
 	registryCacheDir := filepath.Join(tmpDir, "registry-cache")
 	cacheContent := "from registry cache"
-	pullIntoCache(t, registryCacheDir, "acme", "go-api", "testdata/simple.tpl", cacheContent)
+	policy := pullIntoCache(t, registryCacheDir, "acme", "go-api", "testdata/simple.tpl", cacheContent)
 
-	content, err := ReadTemplate(testEmbedFS, "testdata/simple.tpl", "", registryCacheDir, "go-api", []string{"acme"})
+	content, src, err := ReadTemplateWithPolicies(testEmbedFS, "testdata/simple.tpl", "", registryCacheDir, "go-api", []templateregistry.RegistryPolicy{policy})
 	if err != nil {
 		t.Fatalf("ReadTemplate failed: %v", err)
 	}
-	if string(content) != cacheContent {
-		t.Errorf("expected registry cache content %q, got %q", cacheContent, string(content))
+	if string(content) != cacheContent || src.Tier != SourceRegistry || src.Registry != "acme" {
+		t.Errorf("expected registry cache content %q from acme, got %q (%+v)", cacheContent, string(content), src)
 	}
 }
 
@@ -309,9 +334,9 @@ func TestReadTemplate_OverrideBeatsRegistryCache(t *testing.T) {
 	}
 
 	registryCacheDir := filepath.Join(tmpDir, "registry-cache")
-	pullIntoCache(t, registryCacheDir, "acme", "go-api", "testdata/simple.tpl", "from registry")
+	policy := pullIntoCache(t, registryCacheDir, "acme", "go-api", "testdata/simple.tpl", "from registry")
 
-	content, err := ReadTemplate(testEmbedFS, "testdata/simple.tpl", tmpDir, registryCacheDir, "go-api", []string{"acme"})
+	content, _, err := ReadTemplateWithPolicies(testEmbedFS, "testdata/simple.tpl", tmpDir, registryCacheDir, "go-api", []templateregistry.RegistryPolicy{policy})
 	if err != nil {
 		t.Fatalf("ReadTemplate failed: %v", err)
 	}

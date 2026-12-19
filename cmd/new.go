@@ -290,7 +290,7 @@ func runNew(ctx context.Context, projectName string, dirCreated *bool) error {
 	// resolves it against the working directory when it needs a canonical path.
 	targetPath := newTargetPath(projectName)
 	reporter.Step("🚀", "Applying templates...")
-	cacheDir, registryNames := registryPolicy()
+	cacheDir, registryNames, registryPolicies := registryPolicy()
 	rc := core.RunContext{
 		LangFlag:            newLangFlag,
 		WithFlag:            newWithFlag,
@@ -301,6 +301,7 @@ func runNew(ctx context.Context, projectName string, dirCreated *bool) error {
 		TemplateDir:         resolvedTemplateDir,
 		RegistryCacheDir:    cacheDir,
 		RegistryNames:       registryNames,
+		RegistryPolicies:    registryPolicies,
 		ManifestPathArg:     ".",
 		License:             newLicenseFlag,
 		CopyrightHolder:     newCopyrightHolderFlag,

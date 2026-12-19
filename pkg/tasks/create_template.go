@@ -115,7 +115,7 @@ func (t *CreateTemplateTask) Description() string {
 // comes from --template-dir, a configured registry, or the embedded defaults.
 // It uses the same resolver as Execute and is only called for dry-run display.
 func (t *CreateTemplateTask) DescriptionWithSource(tc types.TaskContext) string {
-	src := ResolveTemplateSource(t.TemplateFS, t.TemplatePath, tc.TemplateDir, tc.RegistryCacheDir, t.TemplateName, tc.RegistryNames)
+	src := ResolveTemplateSourceWithPolicies(t.TemplateFS, t.TemplatePath, tc.TemplateDir, tc.RegistryCacheDir, t.TemplateName, tc.RegistryPolicies)
 	if src.Tier == "" {
 		return t.Desc
 	}
@@ -1451,8 +1451,10 @@ func recordedHash(m *types.Manifest, ledgerKey, legacyKey, existingHash string) 
 
 // render produces the pristine bytes for this task's template.
 func (t *CreateTemplateTask) render(tc types.TaskContext) ([]byte, error) {
-	// 1. Read and parse the template using the override-aware helper
-	tplContent, err := ReadTemplate(t.TemplateFS, t.TemplatePath, tc.TemplateDir, tc.RegistryCacheDir, t.TemplateName, tc.RegistryNames)
+	// 1. Read and parse the template using the pinned, override-aware helper.
+	// Build-file override warnings are emitted centrally by template resolution.
+	tplContent, _, err := ReadTemplateWithPoliciesOutput(
+		t.TemplateFS, t.TemplatePath, tc.TemplateDir, tc.RegistryCacheDir, t.TemplateName, t.OutputPath, tc.RegistryPolicies)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read template %s: %w", t.TemplatePath, err)
 	}

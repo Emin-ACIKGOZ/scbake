@@ -25,6 +25,27 @@ const (
 	testTrusted    = "trusted content"
 )
 
+// treePinForFiles computes the trusted tree digest for an expected extracted
+// template layout from test-controlled files.
+func treePinForFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", name, err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", name, err)
+		}
+	}
+	pin, err := hashTree(dir)
+	if err != nil {
+		t.Fatalf("hashTree fixture: %v", err)
+	}
+	return pin
+}
+
 func TestExtractTarGz_Basic(t *testing.T) {
 	destDir := t.TempDir()
 	archive := testutil.CreateTarGz(map[string]string{
@@ -105,12 +126,14 @@ func TestExtractTarGz_PathTraversal(t *testing.T) {
 }
 
 func TestPullFromURL_Subdirectory(t *testing.T) {
-	archive := testutil.CreateTarGz(map[string]string{
+	files := map[string]string{
 		"template/main.go.tpl":  testTplContent,
 		"template/handler.go":   "func handler() {}",
 		".github/workflows.yml": "ci config",
 		"README.md":             "docs",
-	})
+	}
+	archive := testutil.CreateTarGz(files)
+	pin := treePinForFiles(t, files)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(archive)
@@ -121,7 +144,7 @@ func TestPullFromURL_Subdirectory(t *testing.T) {
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 
 	// Pull with subdirectory "template"
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("PullFromURL failed: %v", err)
 	}
 
@@ -156,12 +179,16 @@ func TestPullFromURL_SubdirectoryPromotion(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 
-	// Add registry with subdirectory "template"
-	if err := m.Add("acme", srv.URL, "", "", "template"); err != nil {
+	pin := treePinForFiles(t, map[string]string{
+		"main.go.tpl": testTplContent,
+		"handler.go":  "func handler() {}",
+	})
+	// Add registry with subdirectory "template" and trusted pin.
+	if err := m.AddWithPins("acme", srv.URL, "", "", "template", map[string]string{"go-api": pin}); err != nil {
 		t.Fatalf("Add failed: %v", err)
 	}
 
-	// Pull uses the registry's subdirectory
+	// Pull uses the registry's subdirectory and configured pin.
 	if err := m.Pull("acme", "go-api"); err != nil {
 		t.Fatalf("Pull failed: %v", err)
 	}
@@ -195,6 +222,7 @@ func TestPullFromURL_WithAuth(t *testing.T) {
 	archive := testutil.CreateTarGz(map[string]string{
 		"main.tpl": "authed content",
 	})
+	pin := treePinForFiles(t, map[string]string{"main.tpl": "authed content"})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test_token" {
@@ -208,7 +236,7 @@ func TestPullFromURL_WithAuth(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, "test_token"); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "test_token", pin); err != nil {
 		t.Fatalf("PullFromURL with auth failed: %v", err)
 	}
 
@@ -267,6 +295,7 @@ func TestPullFromURL_ReadsBodyAfterHeaders(t *testing.T) {
 	archive := testutil.CreateTarGz(map[string]string{
 		"main.go.tpl": testTplContent,
 	})
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": testTplContent})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -281,7 +310,7 @@ func TestPullFromURL_ReadsBodyAfterHeaders(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("PullFromURL failed: %v", err)
 	}
 
@@ -352,9 +381,10 @@ func TestPullContext_ReportsCacheHit(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": "old body"})
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
-	if err := m.Add("acme", srv.URL, "", "", ""); err != nil {
+	if err := m.AddWithPins("acme", srv.URL, "", "", "", map[string]string{"go-api": pin}); err != nil {
 		t.Fatalf("Add failed: %v", err)
 	}
 
@@ -395,6 +425,7 @@ func TestPullContext_ReportsCacheHit(t *testing.T) {
 }
 
 func TestPullFromURL_CachedSkipRedownload(t *testing.T) {
+	pin := treePinForFiles(t, map[string]string{"f.tpl": "content"})
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
@@ -405,11 +436,11 @@ func TestPullFromURL_CachedSkipRedownload(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("first PullFromURL failed: %v", err)
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("second PullFromURL failed: %v", err)
 	}
 
@@ -422,6 +453,7 @@ func TestPullFromURL_CachedSkipRedownload(t *testing.T) {
 // SCB-025: a pre-existing cache directory with no manifest is not trusted, so
 // the pull re-downloads the template and records a manifest.
 func TestPullFromURL_RepullsPoisonedCacheWithoutManifest(t *testing.T) {
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": testTrusted})
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
@@ -442,7 +474,7 @@ func TestPullFromURL_RepullsPoisonedCacheWithoutManifest(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("PullFromURL failed: %v", err)
 	}
 
@@ -465,6 +497,7 @@ func TestPullFromURL_RepullsPoisonedCacheWithoutManifest(t *testing.T) {
 // TestPullFromURL_RepullsTamperedCache verifies that editing a cached file
 // after a successful pull invalidates the cache and triggers a re-download.
 func TestPullFromURL_RepullsTamperedCache(t *testing.T) {
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": testTrusted})
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
@@ -475,7 +508,7 @@ func TestPullFromURL_RepullsTamperedCache(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("first PullFromURL failed: %v", err)
 	}
 
@@ -485,7 +518,7 @@ func TestPullFromURL_RepullsTamperedCache(t *testing.T) {
 		t.Fatalf("tampering failed: %v", err)
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("second PullFromURL failed: %v", err)
 	}
 
@@ -517,11 +550,13 @@ func TestCacheIsValid_RejectsEmptyTree(t *testing.T) {
 		t.Fatalf("hashTree failed: %v", err)
 	}
 	manifestPath := TemplateManifestPath(dir, "acme", "go-api")
-	if err := writeCacheManifest(manifestPath, "go-api", hash, "", ""); err != nil {
+	source := cacheSourceKey("https://acme.example/v1/go-api.tar.gz")
+	if err := writeCacheManifest(manifestPath, "go-api", hash, "", source); err != nil {
 		t.Fatalf("writeCacheManifest failed: %v", err)
 	}
 
-	if cacheIsValid(pullRequest{destDir: destDir}, manifestPath) {
+	pr := pullRequest{destDir: destDir, templateName: "go-api", source: source, pin: hash}
+	if cacheIsValid(pr, manifestPath) {
 		t.Error("expected empty template tree to be rejected as an invalid cache")
 	}
 }
@@ -530,6 +565,7 @@ func TestCacheIsValid_RejectsEmptyTree(t *testing.T) {
 // directory with no regular files is re-pulled even when its manifest records
 // the empty-tree hash, so an empty tree cannot suppress a download.
 func TestPullFromURL_RepullsEmptyTreeCache(t *testing.T) {
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": testTrusted})
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
@@ -552,7 +588,7 @@ func TestPullFromURL_RepullsEmptyTreeCache(t *testing.T) {
 		t.Fatalf("writeCacheManifest failed: %v", err)
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("PullFromURL failed: %v", err)
 	}
 
@@ -574,6 +610,7 @@ func TestPullFromURL_RepullsEmptyTreeCache(t *testing.T) {
 // directory. Before the fix pullFromURL removed the cache and manifest up front,
 // so a transient failure left the user with no cached template.
 func TestPullFromURL_FailedRepullKeepsExistingCache(t *testing.T) {
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": testTrusted})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -594,7 +631,7 @@ func TestPullFromURL_FailedRepullKeepsExistingCache(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err == nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err == nil {
 		t.Fatal("expected PullFromURL to fail against a 5xx server")
 	}
 
@@ -918,8 +955,9 @@ func TestPullFromURL_RejectsSymlinkedRegistryDir(t *testing.T) {
 	}
 
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), cacheDir)
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": testTplContent})
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err == nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err == nil {
 		t.Error("expected PullFromURL to reject a symlinked registry directory")
 	}
 
@@ -1064,7 +1102,11 @@ func TestRemoveAllContained_RechecksSymlink(t *testing.T) {
 
 // TestPull_RefetchesOnVersionBump is a regression test for SCB-023: the cache
 // records the configured version, so bumping it must refetch.
+//
+//nolint:cyclop // assertion-heavy regression
 func TestPull_RefetchesOnVersionBump(t *testing.T) {
+	pinV1 := treePinForFiles(t, map[string]string{"main.go.tpl": "v1"})
+	pinV2 := treePinForFiles(t, map[string]string{"main.go.tpl": "v2"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		content := "v1"
 		if strings.Contains(r.URL.Path, "/v2") {
@@ -1076,7 +1118,7 @@ func TestPull_RefetchesOnVersionBump(t *testing.T) {
 
 	dir := t.TempDir()
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
-	if err := m.Add("acme", srv.URL, "", "v1", ""); err != nil {
+	if err := m.AddWithPins("acme", srv.URL, "", "v1", "", map[string]string{"go-api": pinV1}); err != nil {
 		t.Fatalf("Add failed: %v", err)
 	}
 
@@ -1088,10 +1130,26 @@ func TestPull_RefetchesOnVersionBump(t *testing.T) {
 		t.Fatalf("after v1 pull: got %q, want %q", got, "v1")
 	}
 
+	// A version change makes the old cache manifest stale. The pinned v1
+	// content is no longer returned for an unrotated v2 source, and v2 content
+	// must match the trusted pin before it can be accepted.
 	m.mu.Lock()
 	m.config.Registries[0].Version = "v2"
+	if err := m.save(); err != nil {
+		m.mu.Unlock()
+		t.Fatalf("saving version change: %v", err)
+	}
 	m.mu.Unlock()
+	if err := m.Pull("acme", "go-api"); err == nil {
+		t.Fatal("version bump with different content succeeded under the v1 pin")
+	}
+	if got := readCachedFile(t, cacheFile); got != "v1" {
+		t.Fatalf("rejected v2 pull replaced trusted cache content: got %q", got)
+	}
 
+	if err := m.Pin("acme", "go-api", pinV2); err != nil {
+		t.Fatalf("rotating pin: %v", err)
+	}
 	if err := m.Pull("acme", "go-api"); err != nil {
 		t.Fatalf("second Pull failed: %v", err)
 	}
@@ -1102,6 +1160,8 @@ func TestPull_RefetchesOnVersionBump(t *testing.T) {
 
 // TestPullFromURL_RefetchesOnURLChange covers the URL half of SCB-023.
 func TestPullFromURL_RefetchesOnURLChange(t *testing.T) {
+	pinFirst := treePinForFiles(t, map[string]string{"main.go.tpl": "first"})
+	pinSecond := treePinForFiles(t, map[string]string{"main.go.tpl": "second"})
 	newServer := func(content string) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write(testutil.CreateTarGz(map[string]string{"main.go.tpl": content}))
@@ -1115,10 +1175,10 @@ func TestPullFromURL_RefetchesOnURLChange(t *testing.T) {
 	m := NewManagerWithPaths(filepath.Join(dir, "registries.json"), filepath.Join(dir, "cache"))
 	cacheFile := filepath.Join(TemplateCachePath(m.cacheDir, "acme", "go-api"), "main.go.tpl")
 
-	if err := m.PullFromURL("acme", "go-api", first.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", first.URL, "", pinFirst); err != nil {
 		t.Fatalf("first PullFromURL failed: %v", err)
 	}
-	if err := m.PullFromURL("acme", "go-api", second.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", second.URL, "", pinSecond); err != nil {
 		t.Fatalf("second PullFromURL failed: %v", err)
 	}
 	if got := readCachedFile(t, cacheFile); got != "second" {
@@ -1139,6 +1199,7 @@ func readCachedFile(t *testing.T, path string) string {
 // TestPullFromURL_RepullsLegacyManifest covers the one-time migration of a
 // manifest written before version and source provenance were recorded.
 func TestPullFromURL_RepullsLegacyManifest(t *testing.T) {
+	pin := treePinForFiles(t, map[string]string{"main.go.tpl": "new"})
 	callCount := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		callCount++
@@ -1164,7 +1225,7 @@ func TestPullFromURL_RepullsLegacyManifest(t *testing.T) {
 		t.Fatalf("writing legacy manifest: %v", err)
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("first PullFromURL failed: %v", err)
 	}
 	if callCount != 1 {
@@ -1174,7 +1235,7 @@ func TestPullFromURL_RepullsLegacyManifest(t *testing.T) {
 		t.Fatalf("after legacy re-pull: got %q, want %q", got, "new")
 	}
 
-	if err := m.PullFromURL("acme", "go-api", srv.URL, ""); err != nil {
+	if err := m.PullFromURL("acme", "go-api", srv.URL, "", pin); err != nil {
 		t.Fatalf("second PullFromURL failed: %v", err)
 	}
 	if callCount != 1 {
@@ -1191,7 +1252,7 @@ func TestPullFromURLContext_HonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := m.PullFromURLContext(ctx, "acme", "go-api", "http://127.0.0.1:1/template.tar.gz", "")
+	err := m.PullFromURLContext(ctx, "acme", "go-api", "http://127.0.0.1:1/template.tar.gz", "", strings.Repeat("a", 64))
 	if err == nil {
 		t.Fatal("canceled pull succeeded")
 	}

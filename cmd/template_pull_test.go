@@ -15,6 +15,26 @@ import (
 	"testing"
 )
 
+// templateTreeDigest computes the trusted tree digest for test fixture files.
+func templateTreeDigest(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		filePath := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(filePath), 0o750); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", name, err)
+		}
+		if err := os.WriteFile(filePath, []byte(content), 0o600); err != nil {
+			t.Fatalf("WriteFile(%s): %v", name, err)
+		}
+	}
+	digest, err := templateregistry.HashTemplateTree(dir)
+	if err != nil {
+		t.Fatalf("HashTemplateTree: %v", err)
+	}
+	return digest
+}
+
 // registryCacheRoot returns the cache root the CLI resolves from the isolated
 // XDG directories installed by isolateXDGDirs.
 func registryCacheRoot(t *testing.T) string {
@@ -79,14 +99,16 @@ func TestTemplatePull_AllowsLanguagePackName(t *testing.T) {
 	t.Cleanup(resetFlags)
 	isolateXDGDirs(t)
 
+	files := map[string]string{"go.mod.tpl": "module example"}
+	pin := templateTreeDigest(t, files)
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		requests.Add(1)
-		_, _ = w.Write(testutil.CreateTarGz(map[string]string{"go.mod.tpl": "module example"}))
+		_, _ = w.Write(testutil.CreateTarGz(files))
 	}))
 	defer srv.Close()
 
-	if err := executeCLI("template", "registry", "add", "local", srv.URL); err != nil {
+	if err := executeCLI("template", "registry", "add", "local", srv.URL, "--pin", "go="+pin); err != nil {
 		t.Fatalf("registry add failed: %v", err)
 	}
 
@@ -153,8 +175,9 @@ func TestPull_ReportsCacheHit(t *testing.T) { //nolint:cyclop // assertion-heavy
 			if err != nil {
 				t.Fatalf("NewManager failed: %v", err)
 			}
-			if err := m.Add("acme", srv.URL, "", "", ""); err != nil {
-				t.Fatalf("Add failed: %v", err)
+			pin := templateTreeDigest(t, map[string]string{"main.go.tpl": "old body"})
+			if err := m.AddWithPins("acme", srv.URL, "", "", "", map[string]string{"go": pin}); err != nil {
+				t.Fatalf("AddWithPins failed: %v", err)
 			}
 			cachedFile := filepath.Join(templateregistry.TemplateCachePath(m.CacheDir(), "acme", "go"), "main.go.tpl")
 
