@@ -86,7 +86,10 @@ changelog:
       - '^ci:'
 
 release:
-  draft: false
+  # The release workflow builds and verifies a draft release first, then
+  # publishes it with `gh release edit --draft=false` only after every check
+  # passes. GoReleaser still creates the release and uploads all assets.
+  draft: true
   prerelease: auto
   make_latest: true
   name_template: "{{ .Tag }}"
