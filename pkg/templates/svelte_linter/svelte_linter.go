@@ -22,6 +22,9 @@ var templates embed.FS
 // Handler implements templates.Handler.
 type Handler struct{}
 
+// TemplateFS implements templates.TemplateFSProvider.
+func (h *Handler) TemplateFS() embed.FS { return templates }
+
 // GetTasks returns the plan to add ESLint configuration and dependencies for Svelte.
 func (h *Handler) GetTasks(_ string, _, _ string) ([]types.Task, error) {
 	seq, err := types.NewPrioritySequence(types.PrioLinter, types.MaxLinter)

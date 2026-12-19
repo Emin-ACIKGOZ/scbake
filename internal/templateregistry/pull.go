@@ -315,20 +315,6 @@ func cacheIsValid(pr pullRequest, manifestPath string) bool {
 	return treeMatches(pr.destDir, mf)
 }
 
-// cacheManifestMatches reports whether the tree at dir hashes to the value
-// recorded in the manifest at manifestPath. A missing or unreadable manifest,
-// or a hash mismatch, is reported as not matching so callers fail closed.
-//
-// As noted on cacheManifest, the hash is unkeyed and only detects changes that
-// do not also rewrite the manifest.
-func cacheManifestMatches(dir, manifestPath string) bool {
-	mf, err := readCacheManifest(manifestPath)
-	if err != nil {
-		return false
-	}
-	return treeMatches(dir, mf)
-}
-
 // treeMatches reports whether the regular files under dir hash to mf.Hash. An
 // empty tree is never considered a match.
 func treeMatches(dir string, mf *cacheManifest) bool {
@@ -364,10 +350,30 @@ func treeHasRegularFile(dir string) bool {
 	return found
 }
 
-// cacheManifestValid reports whether the template directory at tplDir matches
-// the hash in its sibling manifest (<tplDir>.manifest.json).
-func cacheManifestValid(tplDir string) bool {
-	return cacheManifestMatches(tplDir, tplDir+manifestSuffix)
+// cacheProvenanceIdentity pins both the verified template tree and the cache
+// source key recorded in the manifest, so a re-pull that changes content or the
+// download source URL changes provenance even when the configured version is
+// unversioned or unchanged.
+func cacheProvenanceIdentity(mf *cacheManifest) string {
+	hasher := sha256.New()
+	hasher.Write([]byte(mf.Hash))
+	hasher.Write([]byte{0})
+	hasher.Write([]byte(mf.Source))
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// verifiedCacheManifest returns the parsed cache manifest after verifying the
+// template tree against its recorded hash. A missing, unreadable, or mismatched
+// manifest fails closed.
+func verifiedCacheManifest(tplDir string) (*cacheManifest, bool) {
+	mf, err := readCacheManifest(tplDir + manifestSuffix)
+	if err != nil {
+		return nil, false
+	}
+	if !treeMatches(tplDir, mf) {
+		return nil, false
+	}
+	return mf, true
 }
 
 func readCacheManifest(path string) (*cacheManifest, error) {

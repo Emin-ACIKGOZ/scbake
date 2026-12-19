@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"scbake/internal/util/fileutil"
+	buildversion "scbake/internal/version"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -174,4 +175,9 @@ func init() {
 	// function is assigned here because it refers back to helpCmd itself.
 	helpCmd.ValidArgsFunction = completeHelpTopics
 	rootCmd.SetHelpCommand(helpCmd)
+
+	// Publish the linker-injected CLI version to packages that record template
+	// provenance (internal/version). Existing release builds inject cmd.version,
+	// so this bridge preserves the release pipeline unchanged.
+	buildversion.Version = version
 }

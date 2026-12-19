@@ -4,6 +4,8 @@
 package provenance
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -219,5 +221,69 @@ func TestValidateAllowsLegacyEmptySource(t *testing.T) {
 	}
 	if err := Validate("nonsense"); err == nil {
 		t.Fatal("Validate(nonsense) = nil, want error")
+	}
+}
+
+func TestOverrideHashIsCanonicalAndPortable(t *testing.T) { //nolint:cyclop // assertion-heavy portability matrix
+	base := t.TempDir()
+	dir := filepath.Join(base, "tpl")
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	hash1, err := OverrideHash(dir)
+	if err != nil {
+		t.Fatalf("OverrideHash: %v", err)
+	}
+	hash2, err := OverrideHash(filepath.Join(dir, "."))
+	if err != nil {
+		t.Fatalf("OverrideHash(cleaned spelling): %v", err)
+	}
+	if hash1 != hash2 {
+		t.Errorf("hash differs for equivalent spellings: %q != %q", hash1, hash2)
+	}
+	other, err := OverrideHash(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash1 == other {
+		t.Error("different override directories produced the same hash")
+	}
+	if _, err := OverrideHash(""); err == nil {
+		t.Error("OverrideHash accepted an empty directory")
+	}
+
+	// Relative-to-root identities match across clone roots with the same layout.
+	rootA := filepath.Join(base, "clone-a", "repo")
+	rootB := filepath.Join(base, "clone-b", "repo")
+	overrideA := filepath.Join(base, "clone-a", "tpl")
+	overrideB := filepath.Join(base, "clone-b", "tpl")
+	for _, d := range []string{rootA, rootB, overrideA, overrideB} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relA, err := OverrideHashForRoot(rootA, overrideA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relB, err := OverrideHashForRoot(rootB, overrideB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if relA != relB {
+		t.Errorf("relative override identity not portable: %q != %q", relA, relB)
+	}
+
+	// Symlink aliases canonicalize to the same identity.
+	link := filepath.Join(base, "tpl-link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	linked, err := OverrideHash(link)
+	if err != nil {
+		t.Fatalf("OverrideHash(symlink): %v", err)
+	}
+	if linked != hash1 {
+		t.Errorf("symlink identity = %q, want %q", linked, hash1)
 	}
 }

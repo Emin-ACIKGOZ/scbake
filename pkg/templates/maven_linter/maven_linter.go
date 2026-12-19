@@ -19,6 +19,9 @@ const templateName = "maven_linter"
 // Handler implements templates.Handler.
 type Handler struct{}
 
+// TemplateFS implements templates.TemplateFSProvider.
+func (h *Handler) TemplateFS() embed.FS { return templates }
+
 // Handler resolves registry-cached templates at plan time, so it implements the
 // optional types.RegistryAwareHandler interface used by core.
 var _ types.RegistryAwareHandler = (*Handler)(nil)
