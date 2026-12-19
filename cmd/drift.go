@@ -13,6 +13,7 @@ import (
 	"scbake/internal/drift"
 	"scbake/internal/filesystem/transaction"
 	"scbake/internal/manifest"
+	"scbake/internal/templateregistry"
 	"scbake/internal/types"
 	"scbake/internal/ui"
 	"scbake/internal/util"
@@ -272,7 +273,6 @@ func repairDrift(ctx context.Context, absPath, manifestPathArg string) error {
 		return err
 	}
 
-	cacheDir, registryNames, registryPolicies := registryPolicy()
 	var plannedWrites map[string]types.PlannedWrite
 	if dryRun {
 		plannedWrites = make(map[string]types.PlannedWrite)
@@ -285,12 +285,12 @@ func repairDrift(ctx context.Context, absPath, manifestPathArg string) error {
 		ConflictStrategy:    driftStrategyFlag,
 		ResetTemplateSource: driftResetTemplateSourceFlag,
 		TemplateDir:         resolvedTemplateDir,
-		RegistryCacheDir:    cacheDir,
-		RegistryNames:       registryNames,
-		RegistryPolicies:    registryPolicies,
 		Ctx:                 ctx,
 		AllowAncestorSearch: allowAncestorSearch,
 		DryRunWrites:        plannedWrites,
+		ResolveRegistryPolicy: func(langName string, withTemplates []string) (string, []string, []templateregistry.RegistryPolicy, error) {
+			return registryPolicy(langName, withTemplates)
+		},
 	}
 	// A dry run writes nothing, so a post-run Detect would still see every
 	// pre-repair finding, including changes the plan would restore. Capture the

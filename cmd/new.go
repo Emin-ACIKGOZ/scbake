@@ -274,6 +274,12 @@ func runNew(ctx context.Context, projectName string, dirCreated *bool) error {
 	if err != nil {
 		return err
 	}
+	// Resolve the registry policy before bootstrap so a corrupt config fails
+	// without creating the project directory.
+	cacheDir, registryNames, registryPolicies, err := registryPolicy(newLangFlag, newWithFlag)
+	if err != nil {
+		return err
+	}
 
 	reporter := ui.NewReporter(newCmdTotalSteps, dryRun)
 
@@ -290,7 +296,6 @@ func runNew(ctx context.Context, projectName string, dirCreated *bool) error {
 	// resolves it against the working directory when it needs a canonical path.
 	targetPath := newTargetPath(projectName)
 	reporter.Step("🚀", "Applying templates...")
-	cacheDir, registryNames, registryPolicies := registryPolicy()
 	rc := core.RunContext{
 		LangFlag:            newLangFlag,
 		WithFlag:            newWithFlag,

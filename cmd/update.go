@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"scbake/internal/core"
+	"scbake/internal/templateregistry"
 	"scbake/internal/types"
 	"scbake/internal/ui"
 
@@ -66,7 +67,6 @@ with the same language/template selection and path.`,
 			return err
 		}
 
-		cacheDir, registryNames, registryPolicies := registryPolicy()
 		rc := core.RunContext{
 			TargetPath:          absPath,
 			ManifestPathArg:     manifestPathArg,
@@ -75,11 +75,11 @@ with the same language/template selection and path.`,
 			ConflictStrategy:    updateConflictStrategyFlag,
 			ResetTemplateSource: updateResetTemplateSourceFlag,
 			TemplateDir:         resolvedTemplateDir,
-			RegistryCacheDir:    cacheDir,
-			RegistryNames:       registryNames,
-			RegistryPolicies:    registryPolicies,
 			Ctx:                 cmd.Context(),
 			AllowAncestorSearch: allowAncestorSearch,
+			ResolveRegistryPolicy: func(langName string, withTemplates []string) (string, []string, []templateregistry.RegistryPolicy, error) {
+				return registryPolicy(langName, withTemplates)
+			},
 		}
 
 		reporter := ui.NewReporter(runUpdateTotalSteps, dryRun)

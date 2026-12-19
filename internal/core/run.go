@@ -80,9 +80,15 @@ type RunContext struct {
 	// template source that differs from the recorded provenance, re-recording
 	// the current resolution.
 	ResetTemplateSource bool
-	License             string
-	CopyrightHolder     string
-	SetVars             map[string]string
+	// ResolveRegistryPolicy, when set, resolves RegistryCacheDir,
+	// RegistryNames, and RegistryPolicies after the run's selection preflight
+	// succeeds (and, for update, before provenance resolution). It lets apply,
+	// update, and drift --repair fail only when the selected templates could be
+	// registry-backed. It is called at most once per run.
+	ResolveRegistryPolicy func(langName string, withTemplates []string) (cacheDir string, registries []string, policies []templateregistry.RegistryPolicy, err error)
+	License               string
+	CopyrightHolder       string
+	SetVars               map[string]string
 
 	// Ctx is the caller's cancellation context. It is typically the CLI signal
 	// context; nil means context.Background(). buildTaskContext derives the
@@ -191,7 +197,7 @@ func runApplyWithManifest(
 		return fmt.Errorf("could not determine project path: %w", err)
 	}
 
-	if err := preflightApplySelection(rc, m, rootPath, projectPath); err != nil {
+	if rc, err = preflightApplyRun(rc, m, rootPath, projectPath); err != nil {
 		return err
 	}
 
@@ -244,6 +250,16 @@ func runApplyWithManifest(
 	return executeAndFinalize(reporter, plan, tc, m, changes, rootPath, tx)
 }
 
+// preflightApplyRun runs apply's pending-transaction and selection/compatibility
+// preflight, then resolves the optional registry policy before a transaction is
+// created or tasks are planned.
+func preflightApplyRun(rc RunContext, m *types.Manifest, rootPath, projectPath string) (RunContext, error) {
+	if err := preflightApplySelection(rc, m, rootPath, projectPath); err != nil {
+		return rc, err
+	}
+	return resolveRegistryPolicy(rc, rc.LangFlag, rc.WithFlag)
+}
+
 // RunUpdate re-applies the template selection recorded in the manifest to an
 // already-generated project. It is `apply` driven by the manifest instead of by
 // flags, which is what makes it idempotent and non-interactive.
@@ -287,6 +303,10 @@ func runUpdateWith(rc RunContext, reporter types.Reporter, load manifestLoader) 
 		}
 		return fmt.Errorf("%s records no templates for %q; nothing to update", fileutil.ManifestFileName, rc.ManifestPathArg)
 	}
+	rc, err = resolveRegistryPolicy(rc, lang, withTemplates)
+	if err != nil {
+		return err
+	}
 	if err := checkUpdateProvenance(rc, m, rootPath, relPath, lang, withTemplates); err != nil {
 		return err
 	}
@@ -297,6 +317,26 @@ func runUpdateWith(rc RunContext, reporter types.Reporter, load manifestLoader) 
 	rc.Update = true
 
 	return runApplyWithManifest(rc, reporter, m, rootPath)
+}
+
+// resolveRegistryPolicy applies the optional registry policy resolver once.
+// Apply runs it after selection and compatibility preflight, while update runs
+// it after selection preconditions and before provenance resolution. Keep this
+// helper separate so callers stay within the cyclomatic complexity limit.
+func resolveRegistryPolicy(rc RunContext, langName string, withTemplates []string) (RunContext, error) {
+	resolve := rc.ResolveRegistryPolicy
+	if resolve == nil {
+		return rc, nil
+	}
+	rc.ResolveRegistryPolicy = nil
+	cacheDir, registryNames, registryPolicies, err := resolve(langName, withTemplates)
+	if err != nil {
+		return rc, err
+	}
+	rc.RegistryCacheDir = cacheDir
+	rc.RegistryNames = registryNames
+	rc.RegistryPolicies = registryPolicies
+	return rc, nil
 }
 
 // checkUpdatePreconditions reports a pending transaction before checking

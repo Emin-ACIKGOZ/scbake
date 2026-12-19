@@ -22,10 +22,11 @@ import (
 var version = "dev"
 
 var (
-	dryRun              bool
-	force               bool
-	templateDirFlag     string
-	allowAncestorSearch bool
+	dryRun               bool
+	force                bool
+	templateDirFlag      string
+	allowAncestorSearch  bool
+	ignoreRegistryConfig bool
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -144,6 +145,12 @@ func init() {
 		"allow-ancestor-search",
 		false,
 		"Allow ancestor scbake.toml discovery when no Git root bounds the tree",
+	)
+	rootCmd.PersistentFlags().BoolVar(
+		&ignoreRegistryConfig,
+		"ignore-registry-config",
+		false,
+		"Ignore registry configuration and disable registry template overrides",
 	)
 
 	// Add a local version flag to the root command

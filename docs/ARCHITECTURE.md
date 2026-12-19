@@ -515,12 +515,18 @@ residual risk are in [TEMPLATE_TRUST.md](TEMPLATE_TRUST.md).
 **Lifecycle and membership:**
 - A cached tree is eligible only while its registry is configured. Deleting
   `registries.json` or removing (or renaming) a registry entry makes that cache
-  inert rather than letting stale content shadow an embedded template; a
-  malformed or unreadable config disables the registry tier. Changing a
-  registry's URL, version, or pin makes existing cached content inert
-  immediately because resolution verifies the configured source identity and
-  trusted pin; re-pull to refresh it. Rotating only the token does not
-  invalidate cached content.
+  inert rather than letting stale content shadow an embedded template. A
+  malformed or unreadable config fails commands whose selection could resolve
+  registry-backed templates (`new`, `apply`, `update`, `drift --repair`) unless
+  `--ignore-registry-config` is passed. The opt-out and selections that cannot
+  use registry overrides (such as `git`, `svelte`, or `spring`) take the
+  warning-only path that disables the registry tier. Commands that never read
+  templates (for example plain `drift`, `list`, `accept`, and `unmanage`) do
+  not consult `registries.json`; `template registry list` still reports its
+  parse error. Changing a registry's URL, version, or pin makes existing cached
+  content inert immediately because resolution verifies the configured source
+  identity and trusted pin; re-pull to refresh it. Rotating only the token does
+  not invalidate cached content.
 - `scbake template registry remove <name>` renames `<cacheDir>/<registry>` to a
   sibling `.evict-<key>-<random>` staging path inside the cache root, saves the
   config change, then deletes the staging path. The key is an implementation
