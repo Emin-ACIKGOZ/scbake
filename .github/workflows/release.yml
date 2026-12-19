@@ -53,6 +53,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Configure git identity
+        # Needed by both the changelog commit and the annotated release tag.
+        # Configure it unconditionally: a prepared-release run skips
+        # "Prepare changelog commit" but still creates the release tag.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
       - name: Install cosign
         # Keyless (OIDC) signing and verification of SHA256SUMS. Also lets the
         # goreleaser-action verify the GoReleaser binary's own cosign signature.
@@ -173,8 +181,6 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add CHANGELOG.md
           if git diff --cached --quiet; then
             echo "No changelog changes to commit"
