@@ -17,12 +17,14 @@ func TestManifestDeepCopy(t *testing.T) {
 				Path:      "backend",
 				Language:  "go",
 				Templates: []string{"git", "makefile"},
+				Source:    "builtin@dev",
 			},
 		},
 		Templates: []Template{
 			{
-				Name: "ci_github",
-				Path: ".",
+				Name:   "ci_github",
+				Path:   ".",
+				Source: "builtin@dev",
 			},
 		},
 	}
@@ -49,9 +51,11 @@ func TestManifestDeepCopy(t *testing.T) {
 		t.Fatalf("Failed to copy project name")
 	}
 	copied.Projects[0].Name = "modified"
+	copied.Projects[0].Source = "modified-source"
 	copied.Projects[0].Templates[0] = "modified-template"
 
 	copied.Templates[0].Name = "modified"
+	copied.Templates[0].Source = "modified-source"
 
 	// Verify original is unchanged
 	if original.SbakeVersion != "v0.3.0" {

@@ -39,12 +39,24 @@ type Project struct {
 	Path      string   `toml:"path"`
 	Language  string   `toml:"language"`
 	Templates []string `toml:"templates"` // List of template names applied
+	// Source pins the language pack's template resolution provenance using the
+	// same format as Template.Source. Omitted for legacy entries or languages
+	// with no overridable templates.
+	Source string `toml:"source,omitempty"`
 }
 
 // Template represents a root-level tooling template applied to the repo.
 type Template struct {
 	Name string `toml:"name"`
 	Path string `toml:"path"`
+	// Source pins the template resolution provenance that supplied its files.
+	// Each descriptor is "builtin@<version>", "override:<hash>", or
+	// "registry:<name>@<version>[#<cache-identity>]"; multiple contributing
+	// descriptors are recorded as sorted ";"-separated composites (see
+	// internal/provenance). It is omitted for legacy manifests written before
+	// provenance was recorded and for handlers with no overridable template
+	// files.
+	Source string `toml:"source,omitempty"`
 }
 
 // DeepCopy creates a complete copy of the manifest including all nested slices.
@@ -86,6 +98,7 @@ func (m *Manifest) DeepCopy() *Manifest {
 			Path:      p.Path,
 			Language:  p.Language,
 			Templates: make([]string, len(p.Templates)),
+			Source:    p.Source,
 		}
 		result.Projects[i].Templates = append([]string{}, p.Templates...)
 	}
@@ -93,8 +106,9 @@ func (m *Manifest) DeepCopy() *Manifest {
 	// Deep copy templates
 	for i, t := range m.Templates {
 		result.Templates[i] = Template{
-			Name: t.Name,
-			Path: t.Path,
+			Name:   t.Name,
+			Path:   t.Path,
+			Source: t.Source,
 		}
 	}
 

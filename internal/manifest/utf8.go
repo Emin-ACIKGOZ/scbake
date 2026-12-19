@@ -58,6 +58,7 @@ func validateProjectUTF8(i int, p types.Project) error {
 		{"name", p.Name},
 		{"path", p.Path},
 		{"language", p.Language},
+		{"source", p.Source},
 	} {
 		if err := checkUTF8(fmt.Sprintf("projects[%d].%s", i, f.name), f.value); err != nil {
 			return err
@@ -75,7 +76,10 @@ func validateTemplateUTF8(i int, t types.Template) error {
 	if err := checkUTF8(fmt.Sprintf("templates[%d].name", i), t.Name); err != nil {
 		return err
 	}
-	return checkUTF8(fmt.Sprintf("templates[%d].path", i), t.Path)
+	if err := checkUTF8(fmt.Sprintf("templates[%d].path", i), t.Path); err != nil {
+		return err
+	}
+	return checkUTF8(fmt.Sprintf("templates[%d].source", i), t.Source)
 }
 
 func validateStringMapUTF8(name string, values map[string]string) error {

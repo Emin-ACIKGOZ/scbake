@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // credentialQueryMarkers are case-insensitive substrings that, when present in
@@ -111,6 +112,24 @@ func ValidateName(name string) error {
 	return validateNameRunes(name)
 }
 
+// ValidateVersion checks an optional registry version selector. The empty
+// string selects an unversioned registry. Non-empty versions must be valid
+// UTF-8 and contain no terminal control or format characters (the same classes
+// escaped by util.Sanitize). Readable selectors such as slash, colon, plus, and
+// spaces remain accepted because provenance percent-encodes them when needed.
+func ValidateVersion(version string) error {
+	if version == "" {
+		return nil
+	}
+	if !utf8.ValidString(version) {
+		return errors.New("version must be valid UTF-8")
+	}
+	if util.Sanitize(version) != version {
+		return errors.New("version must not contain control or format characters")
+	}
+	return nil
+}
+
 // validateNameForm rejects names whose shape makes them unsafe as a single path
 // segment: empty, the special entries "." and "..", or anything containing a
 // path separator or drive syntax.
@@ -152,6 +171,9 @@ func validateNamePathSafety(name string) error {
 
 // validateNameRunes rejects names containing control characters.
 func validateNameRunes(name string) error {
+	if !utf8.ValidString(name) {
+		return fmt.Errorf("name %q is not valid UTF-8", util.Sanitize(name))
+	}
 	for _, r := range name {
 		if r < 0x20 || r == 0x7f {
 			return fmt.Errorf("name %q must not contain control characters", name)
@@ -534,6 +556,9 @@ func (m *Manager) Add(name, url, token, version, subdirectory string) error {
 
 	if err := validateAddFields(name, subdirectory); err != nil {
 		return err
+	}
+	if err := ValidateVersion(version); err != nil {
+		return fmt.Errorf("invalid registry version: %w", err)
 	}
 
 	lock, err := m.lockConfig()
