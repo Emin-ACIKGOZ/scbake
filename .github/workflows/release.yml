@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Automated release pipeline: compute the next version from Conventional
-# Commits (svu), update CHANGELOG.md (git-cliff), tag, and publish (goreleaser).
+# Commits (svu), prepare CHANGELOG.md (git-cliff), wait for CI on the exact
+# commit, build a draft release (goreleaser), verify its assets, and publish.
 #
 # See .github/RELEASING.md and docs/COMMIT_MESSAGES.md.
 name: Release
@@ -19,6 +20,8 @@ on:
 
 permissions:
   contents: write
+  # Query the CI workflow runs for the exact commit being released.
+  actions: read
   # Keyless Sigstore signing (cosign) and build-provenance attestations mint a
   # short-lived OIDC token and persist the resulting attestations. Neither
   # requires a stored secret: the identity is this workflow's OIDC subject.
@@ -73,6 +76,14 @@ jobs:
         env:
           TAG: ${{ github.event.inputs.tag }}
         run: |
+          # Signing and attestation identities are pinned to the release
+          # workflow on refs/heads/master (see install.sh and
+          # docs/INSTALLING.md). Fail early instead of producing assets with a
+          # different identity.
+          if [ "${GITHUB_REF:-}" != "refs/heads/master" ]; then
+            echo "::error::Release must run from refs/heads/master (got ${GITHUB_REF:-unset})"
+            exit 1
+          fi
           # Manual re-release of an existing tag.
           if [ -n "$TAG" ]; then
             # Reject anything that is not a valid tag name. This also blocks
@@ -85,8 +96,26 @@ jobs:
               exit 1
             fi
             echo "version=$TAG" >> "$GITHUB_OUTPUT"
+            echo "prepared=false" >> "$GITHUB_OUTPUT"
             echo "Manual release for tag $TAG"
             exit 0
+          fi
+          # The previous run of this workflow may have pushed a prepared
+          # changelog commit. Build it now, in a workflow run whose GITHUB_SHA
+          # is that exact commit, so build provenance records the built commit.
+          head_subject="$(git log -1 --format=%s HEAD)"
+          head_message="$(git log -1 --format=%B HEAD)"
+          if [[ "$head_subject" == "chore(release): "* ]] &&
+            grep -qx 'Release-Prepared: true' <<< "$head_message"; then
+            prepared="${head_subject#chore(release): }"
+            if [[ "$prepared" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] &&
+              git check-ref-format "refs/tags/${prepared}" >/dev/null 2>&1 &&
+              ! git rev-parse -q --verify "refs/tags/${prepared}" >/dev/null 2>&1; then
+              echo "version=${prepared}" >> "$GITHUB_OUTPUT"
+              echo "prepared=true" >> "$GITHUB_OUTPUT"
+              echo "Building prepared release commit for ${prepared}"
+              exit 0
+            fi
           fi
           # `svu next` returns the current version when there is no bump, so
           # guard against re-releasing an existing tag.
@@ -95,9 +124,11 @@ jobs:
           echo "current=${current} next=${next}"
           if [ -z "$next" ] || [ "$next" = "$current" ] || git rev-parse -q --verify "refs/tags/${next}" >/dev/null 2>&1; then
             echo "version=" >> "$GITHUB_OUTPUT"
+            echo "prepared=false" >> "$GITHUB_OUTPUT"
             echo "Nothing to release."
           else
             echo "version=${next}" >> "$GITHUB_OUTPUT"
+            echo "prepared=false" >> "$GITHUB_OUTPUT"
             echo "Next version: ${next}"
           fi
 
@@ -121,7 +152,10 @@ jobs:
           gitleaks git --no-banner --redact --log-opts=--all .
 
       - name: Generate CHANGELOG.md
-        if: steps.version.outputs.version != '' && github.event.inputs.tag == ''
+        if: >-
+          steps.version.outputs.version != '' &&
+          github.event.inputs.tag == '' &&
+          steps.version.outputs.prepared != 'true'
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4
         with:
           config: cliff.toml
@@ -130,19 +164,89 @@ jobs:
           OUTPUT: CHANGELOG.md
           GITHUB_REPO: ${{ github.repository }}
 
-      - name: Commit changelog and tag
-        if: steps.version.outputs.version != '' && github.event.inputs.tag == ''
+      - name: Prepare changelog commit
+        id: prepare
+        if: >-
+          steps.version.outputs.version != '' &&
+          github.event.inputs.tag == '' &&
+          steps.version.outputs.prepared != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add CHANGELOG.md
-          git commit -s -m "chore(release): ${{ steps.version.outputs.version }}" || echo "No changelog changes to commit"
-          git tag -a "${{ steps.version.outputs.version }}" -m "Release ${{ steps.version.outputs.version }}"
+          if git diff --cached --quiet; then
+            echo "No changelog changes to commit"
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git commit -s -m "chore(release): ${VERSION}" -m "Release-Prepared: true"
+          # Push the changelog commit so CI runs on it and a new Release run is
+          # triggered with GITHUB_SHA equal to that exact commit. That next run
+          # performs the gated build; this run stops here.
           git push origin HEAD
-          git push origin "${{ steps.version.outputs.version }}"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release does not already exist
+        id: preflight
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          existing="$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[].tag_name')" || {
+            echo "::error::Failed to check existing releases"
+            exit 1
+          }
+          if grep -Fxq "$VERSION" <<< "$existing"; then
+            echo "::error::Release ${VERSION} already exists; delete it before re-running: gh release delete ${VERSION} --yes"
+            exit 1
+          fi
+
+      - name: Tag release commit
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true' &&
+          github.event.inputs.tag == ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: git tag -a "${VERSION}" -m "Release ${VERSION}"
+
+      - name: Verify CI passed for checked-out commit
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Use the gate script from master so manual re-releases of older tags
+          # (whose tree predates the script) still run the current gate.
+          git show origin/master:.github/scripts/wait-for-ci.sh > "$RUNNER_TEMP/wait-for-ci.sh"
+          bash "$RUNNER_TEMP/wait-for-ci.sh" "${GITHUB_REPOSITORY}" "$(git rev-parse HEAD)"
+
+      - name: Push release tag
+        id: push_tag
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true' &&
+          github.event.inputs.tag == ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git push origin "refs/tags/${VERSION}"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       - name: Prepare GoReleaser config
-        if: steps.version.outputs.version != ''
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
         env:
           TAG: ${{ github.event.inputs.tag }}
         run: |
@@ -155,27 +259,209 @@ jobs:
             cp .goreleaser.yaml "$RUNNER_TEMP/goreleaser.yaml"
           fi
 
+      - name: Install govulncheck
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        # Pin to the same released version as the CI source scan.
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+
       - name: Run GoReleaser
-        if: steps.version.outputs.version != ''
+        # The config sets release.draft: true, so GoReleaser uploads every
+        # asset to a draft release and leaves it unpublished until the
+        # verification steps below succeed.
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
-          version: "~> v2"
+          version: "v2.20.6"
           args: release --clean --config ${{ runner.temp }}/goreleaser.yaml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Record draft release
+        id: record_release
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          releases="$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | [.tag_name, (.draft|tostring), (.id|tostring), (.prerelease|tostring)] | join("|")')"
+          count=0
+          release_id=""
+          is_prerelease=""
+          while IFS='|' read -r tag_name draft id prerelease; do
+            if [ "$tag_name" = "$VERSION" ] && [ "$draft" = "true" ]; then
+              count=$((count + 1))
+              release_id="$id"
+              is_prerelease="$prerelease"
+            fi
+          done <<< "$releases"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Expected exactly one draft release for ${VERSION}; found ${count}"
+            exit 1
+          fi
+          echo "release_id=${release_id}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${is_prerelease}" >> "$GITHUB_OUTPUT"
+
+      - name: Scan release binaries for known vulnerabilities
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          binaries=(
+            dist/scbake_linux_amd64_*/scbake
+            dist/scbake_windows_amd64_*/scbake.exe
+          )
+          if [ "${#binaries[@]}" -ne 2 ]; then
+            echo "::error::Expected linux/amd64 and windows/amd64 release binaries; found ${#binaries[@]}"
+            printf '  %s\n' "${binaries[@]}"
+            exit 1
+          fi
+          for binary in "${binaries[@]}"; do
+            echo "Running govulncheck -mode=binary on ${binary}"
+            govulncheck -mode=binary "${binary}"
+          done
+
+      - name: Verify release signature
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        run: |
+          cosign verify-blob \
+            --bundle dist/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/master" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            dist/SHA256SUMS
+
       - name: Attest build provenance
-        # SLSA build provenance for the published artifacts, signed with the
-        # same keyless identity. Verify with:
-        #   gh attestation verify <file> --repo Emin-ACIKGOZ/scbake
-        #
-        # GoReleaser keeps the built binaries under dist/scbake_<os>_<arch>_<variant>/
-        # (it renames them to scbake-<os>-<arch> only when uploading), so the
-        # binary subject glob must match that build layout, not the asset name.
-        if: steps.version.outputs.version != ''
+        # SLSA build provenance for the draft release's assets, signed with the
+        # same keyless identity. GoReleaser keeps the built binaries under
+        # dist/scbake_<os>_<arch>_<variant>/ (it renames them to
+        # scbake-<os>-<arch> only when uploading), so the binary subject glob
+        # must match that build layout, not the asset name.
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
             dist/scbake_*/scbake*
             dist/*.sbom.json
             dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json
+            install.sh
+
+      - name: Verify build provenance
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          # actions/attest-build-provenance signs the workflow run's OIDC
+          # claims, so provenance records GITHUB_SHA. Automatic releases run
+          # with GITHUB_SHA == HEAD; a manual tag re-release runs from master
+          # and therefore records that workflow run commit, while the CI gate
+          # above verified the checked-out tag commit.
+          if [ -z "$TAG" ]; then
+            if [ "${GITHUB_SHA}" != "$sha" ]; then
+              echo "::error::Automatic release provenance requires GITHUB_SHA (${GITHUB_SHA}) to equal checked-out HEAD (${sha})"
+              exit 1
+            fi
+            source_digest="$sha"
+          else
+            source_digest="${GITHUB_SHA}"
+            echo "Manual re-release of ${TAG}: provenance records workflow run commit ${source_digest}; CI gate verified tag commit ${sha}"
+          fi
+          shopt -s nullglob
+          binaries=(dist/scbake_*/scbake*)
+          sboms=(dist/*.sbom.json)
+          if [ "${#binaries[@]}" -eq 0 ]; then
+            echo "::error::No binary release assets matched dist/scbake_*/scbake*"
+            exit 1
+          fi
+          if [ "${#sboms[@]}" -eq 0 ]; then
+            echo "::error::No SBOM release assets matched dist/*.sbom.json"
+            exit 1
+          fi
+          subjects=(
+            "${binaries[@]}"
+            "${sboms[@]}"
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sigstore.json
+            install.sh
+          )
+          for subject in "${subjects[@]}"; do
+            if [ ! -f "${subject}" ]; then
+              echo "::error::Attested subject is missing: ${subject}"
+              exit 1
+            fi
+            echo "Verifying build provenance for ${subject}"
+            gh attestation verify "${subject}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-ref refs/heads/master \
+              --source-digest "${source_digest}"
+          done
+
+      - name: Publish verified release
+        if: >-
+          steps.version.outputs.version != '' &&
+          steps.prepare.outputs.pushed != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.record_release.outputs.release_id }}
+          VERSION: ${{ steps.version.outputs.version }}
+          IS_PRERELEASE: ${{ steps.record_release.outputs.is_prerelease }}
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          manual=true
+          if [ -z "$TAG_INPUT" ]; then
+            manual=false
+          fi
+          git show origin/master:.github/scripts/publish-release.sh > "$RUNNER_TEMP/publish-release.sh"
+          bash "$RUNNER_TEMP/publish-release.sh" \
+            "${GITHUB_REPOSITORY}" \
+            "${RELEASE_ID}" \
+            "${VERSION}" \
+            "${IS_PRERELEASE}" \
+            "${manual}"
+
+      - name: Clean up failed release
+        if: >-
+          failure() &&
+          steps.version.outputs.version != '' &&
+          steps.preflight.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_ID: ${{ steps.record_release.outputs.release_id }}
+          TAG_PUSHED: ${{ steps.push_tag.outputs.pushed }}
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          auto_release=true
+          if [ -n "$TAG_INPUT" ]; then
+            auto_release=false
+          fi
+          git show origin/master:.github/scripts/release-cleanup.sh > "$RUNNER_TEMP/release-cleanup.sh"
+          bash "$RUNNER_TEMP/release-cleanup.sh" \
+            "${GITHUB_REPOSITORY}" \
+            "${VERSION}" \
+            "${RELEASE_ID}" \
+            "${TAG_PUSHED}" \
+            "${auto_release}" \
+            "$(git rev-parse HEAD)"
