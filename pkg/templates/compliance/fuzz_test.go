@@ -4,22 +4,10 @@
 package compliance
 
 import (
-	"bytes"
-	"fmt"
 	"scbake/internal/types"
 	"strings"
 	"testing"
-	"text/template"
 )
-
-// fuzzTemplateFuncs mirrors the helpers registered by tasks.CreateTemplateTask.
-// Only quote is used by dependabot.yml.tpl, but parsing with the same helper
-// keeps this target faithful to production rendering.
-var fuzzTemplateFuncs = template.FuncMap{
-	"quote": func(s string) string {
-		return fmt.Sprintf("%q", s)
-	},
-}
 
 // fuzzList splits the pipe-separated fields supplied to the fuzz target. Empty
 // input still yields one empty value so every project gets a field.
@@ -50,23 +38,6 @@ func fuzzProjects(count int, names, paths, languages string) []types.Project {
 	return projects
 }
 
-// renderDependabotInMemory renders the embedded dependabot template without
-// touching the filesystem.
-func renderDependabotInMemory(m *types.Manifest) (string, error) {
-	tpl, err := template.New("dependabot.yml.tpl").
-		Funcs(fuzzTemplateFuncs).
-		ParseFS(templates, "templates/dependabot.yml.tpl")
-	if err != nil {
-		return "", fmt.Errorf("parse dependabot.yml.tpl: %w", err)
-	}
-
-	var buf bytes.Buffer
-	if err := tpl.Execute(&buf, m); err != nil {
-		return "", fmt.Errorf("render dependabot.yml.tpl: %w", err)
-	}
-	return buf.String(), nil
-}
-
 // expectedDependabotEcosystems derives the per-ecosystem entry counts that a
 // manifest should produce.
 func expectedDependabotEcosystems(projects []types.Project) map[string]int {
@@ -87,7 +58,9 @@ func expectedDependabotEcosystems(projects []types.Project) map[string]int {
 // FuzzDependabotUpdates verifies the issue #153 invariants for every project
 // shape: rendering never fails, updates is never null/empty, exactly one
 // github-actions entry targets "/", and language ecosystems appear exactly when
-// their language is declared.
+// their language is declared. Rendering goes through the existing
+// production-path package helper (Handler.GetTasks +
+// CreateTemplateTask.Execute).
 func FuzzDependabotUpdates(f *testing.F) {
 	f.Add(0, "", "", "")
 	f.Add(1, "api", "services/api", "go")
@@ -112,10 +85,7 @@ func FuzzDependabotUpdates(f *testing.F) {
 		projects := fuzzProjects(count, names, paths, languages)
 		m := &types.Manifest{Projects: projects}
 
-		out, err := renderDependabotInMemory(m)
-		if err != nil {
-			t.Fatalf("render failed: %v", err)
-		}
+		out := renderDependabot(t, m)
 
 		entries := parseDependabotEntries(t, out)
 		assertDependabotUpdateCounts(t, out, entries, expectedDependabotEcosystems(projects))
