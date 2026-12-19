@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,6 +293,95 @@ func SafeReadFile(baseDir, targetPath string) ([]byte, error) {
 	defer func() { _ = f.Close() }()
 
 	return io.ReadAll(f)
+}
+
+// MaxInputBytes is the documented maximum size of a single input file read by
+// scbake's bounded readers: 64 MiB (67,108,864 bytes), inclusive. A file of
+// exactly MaxInputBytes is accepted; MaxInputBytes+1 is rejected. It applies
+// per input to manifests, drift working files and committed bases, XML
+// insertion targets, and each merge input.
+const MaxInputBytes int64 = 64 << 20
+
+// ErrFileTooLarge marks a rejected over-limit input. Use errors.Is with this
+// sentinel or errors.As with *FileTooLargeError to identify cap errors.
+var ErrFileTooLarge = errors.New("input file exceeds maximum size")
+
+// FileTooLargeError reports a single input that exceeds its byte limit.
+// Path is the target path passed by the caller; callers that display the error
+// must quote or sanitize paths derived from project manifests.
+type FileTooLargeError struct {
+	Path     string
+	Limit    int64
+	Observed int64
+}
+
+// Error renders the path with Go quoting so control characters cannot reach a
+// terminal unescaped.
+func (e *FileTooLargeError) Error() string {
+	return fmt.Sprintf("input file %q exceeds maximum size of %d bytes (observed at least %d bytes)",
+		e.Path, e.Limit, e.Observed)
+}
+
+// Unwrap exposes ErrFileTooLarge for errors.Is and error-chain inspection.
+func (e *FileTooLargeError) Unwrap() error { return ErrFileTooLarge }
+
+// SafeReadFileLimit validates targetPath containment inside baseDir and reads
+// it with the same symlink and non-regular protections as SafeReadFile, while
+// rejecting input larger than maxBytes before materializing its content.
+//
+// The limit is inclusive: len(content) == maxBytes is accepted and maxBytes+1
+// is rejected with *FileTooLargeError. The opened handle's stat size rejects a
+// statically oversized file before any content allocation; a bounded read
+// (maxBytes+1) also catches files that grow after the stat or have unreliable
+// stat sizes. Read errors are returned rather than treated as a truncated
+// success. A missing path preserves the underlying *fs.PathError so callers
+// can keep using os.IsNotExist/errors.Is with fs.ErrNotExist.
+func SafeReadFileLimit(baseDir, targetPath string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		return nil, fmt.Errorf("read limit for %q must be positive", targetPath)
+	}
+	safePath, err := SafePath(baseDir, targetPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := rejectNonRegular(safePath); err != nil {
+		return nil, err
+	}
+
+	f, err := openNoFollow(safePath, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxBytes {
+		return nil, &FileTooLargeError{Path: targetPath, Limit: maxBytes, Observed: info.Size()}
+	}
+
+	return readAllLimit(f, targetPath, maxBytes)
+}
+
+// readAllLimit reads at most maxBytes+1 bytes so a file that grows after the
+// stat check (or reports an unreliable size) is still rejected without reading
+// beyond the cap. A read error is returned, never treated as truncated success.
+func readAllLimit(r io.Reader, targetPath string, maxBytes int64) ([]byte, error) {
+	readLimit := maxBytes
+	if maxBytes < math.MaxInt64 {
+		readLimit++
+	}
+	data, err := io.ReadAll(io.LimitReader(r, readLimit))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, &FileTooLargeError{Path: targetPath, Limit: maxBytes, Observed: int64(len(data))}
+	}
+	return data, nil
 }
 
 // HardlinkCount returns the number of hard links referring to the file
