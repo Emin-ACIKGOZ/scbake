@@ -36,6 +36,9 @@ func (h *Handler) SchemaFS() embed.FS { return templates }
 // SchemaPath implements lang.SchemaProvider.
 func (h *Handler) SchemaPath() string { return "schema.json" }
 
+// TemplateFS implements lang.TemplateFSProvider.
+func (h *Handler) TemplateFS() embed.FS { return templates }
+
 // GetTasks returns the execution plan for a Go project. vars carries only the
 // explicit --set values for this invocation; schema defaults are never included
 // and an empty value means "no override".

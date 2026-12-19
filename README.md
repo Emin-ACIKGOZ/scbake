@@ -74,10 +74,10 @@ graph LR
   and community documents.
 
 - **Custom Template Overrides (BYOT)**  
-  Override any embedded `.tpl` file with your own version by passing `--template-dir` or setting the `SCBAKE_TEMPLATE_DIR` environment variable. Files in the override directory shadow the compiled-in defaults, enabling team-specific customizations without recompiling. The override directory is resolved and must exist before `new`, `apply`, `update`, or `drift --repair` starts, so a stale `SCBAKE_TEMPLATE_DIR` now fails those commands instead of silently falling back to the built-in templates.
+  Override any embedded `.tpl` file with your own version by passing `--template-dir` or setting the `SCBAKE_TEMPLATE_DIR` environment variable. Files in the override directory shadow the compiled-in defaults, enabling team-specific customizations without recompiling. The override directory is resolved and must exist before `new`, `apply`, `update`, or `drift --repair` starts, so a stale `SCBAKE_TEMPLATE_DIR` fails those commands instead of silently falling back to the built-in templates. Manifest entries record the source that resolved each template, including a canonical override identity: the override path relative to the manifest root when both share a volume (symlinks resolved), with an absolute-path fallback across volumes. Path casing is preserved, so case-only differences are distinct identities; clones and hosts with the same relative layout share one identity.
 
 - **Private Template Registries**  
-  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names.
+  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names. Recorded registry provenance pins the supplying name, configured version (empty for an unversioned registry), and SHA-256 identity over the verified cache tree hash and download source key; a literal configured version named `latest` stays distinct from an unversioned registry.
 
 - **Template Schema & Input Validation**  
   Every template can declare its expected inputs in a `schema.json` embedded alongside its templates. Before a single task executes, scbake validates the manifest metadata and `--set` flags against all selected templates' schemas, catching missing required variables early.
@@ -237,6 +237,14 @@ run repeatedly:
   artifact instead of being applied.
 - **Policy.** `--conflict-strategy` accepts `merge` (default), `fail`,
   `overwrite`, `artifact`, and `keep-local`.
+- **Recorded provenance.** Selected `[[templates]]` and language-pack
+  `[[projects]]` entries record the source that resolved their embedded `.tpl`
+  files: `builtin@<version>`, `override:<hash>`, or
+  `registry:<name>@<version>#<cache-identity>`, with mixed contributing tiers
+  stored as a sorted `;`-separated composite. Language packs and handlers with
+  no overridable template files omit `source`. Legacy entries without source
+  are backfilled on the next mutating run, and an intentionally empty planned
+  source clears stale recorded provenance.
 
 **Exit contract:**
 
@@ -263,7 +271,8 @@ scbake update
 scbake drift   # the authoritative clean/dirty gate
 ```
 
-`scbake.toml` may also record two additive fields. `[accepted_files]` stores a
+`scbake.toml` may also record additive fields. Selected `[[templates]]` and
+`[[projects]]` entries store `source` provenance; `[accepted_files]` stores a
 user-accepted working-tree baseline per managed key, while `[managed_files]`
 keeps the pristine template hash; `unmanaged_files` lists paths detached from
 scbake. `update` and `drift --repair` never re-manage a detached path, and an

@@ -46,6 +46,16 @@ type SchemaProvider interface {
 	SchemaPath() string
 }
 
+// TemplateFSProvider is an optional interface implemented by handlers that
+// ship embedded template files. Core walks the embedded template files through
+// the same resolution chain as execution to record manifest provenance.
+type TemplateFSProvider interface {
+	Handler
+	// TemplateFS returns the embedded filesystem containing the handler's
+	// overridable template files.
+	TemplateFS() embed.FS
+}
+
 var (
 	handlersLock sync.RWMutex
 	handlers     = map[string]Handler{

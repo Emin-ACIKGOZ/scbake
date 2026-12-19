@@ -27,6 +27,9 @@ var ErrMissingMetadata = errors.New("explicit --license and --copyright-holder a
 // Handler implements templates.Handler.
 type Handler struct{}
 
+// TemplateFS implements templates.TemplateFSProvider.
+func (h *Handler) TemplateFS() embed.FS { return templates }
+
 // SchemaFS implements templates.SchemaProvider.
 func (h *Handler) SchemaFS() embed.FS { return templates }
 

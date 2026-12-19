@@ -361,8 +361,14 @@ scbake_version = "v0.3.0"
 
 The optional `[[projects]].source` and `[[templates]].source` fields are
 additive and do not change `scbake_version`. Legacy manifests without them load
-unchanged; malformed sources fail closed on load and save. Recording and
-update enforcement are added by later layers.
+unchanged and are backfilled on the next mutating run; malformed sources fail
+closed on load and save. Recording is implemented by this layer: core resolves
+each selected handler's embedded `.tpl` files through the override, registry,
+and built-in chain and records every contributing descriptor as a sorted
+composite. Built-in version, portable override identity, and registry
+name/version plus verified cache identity are pinned; handlers with no
+overridable template files omit `source`. Update-time enforcement of recorded
+sources is added by a later layer.
 
 `[[projects]].path` and `[[templates]].path` name the same directory as the
 matching `[managed_files]` key prefix: keys are root-relative, so a `"."` entry
@@ -446,6 +452,27 @@ ReadTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, registri
            Found → return content
            Not found → error
 ```
+
+**Provenance recording:** core walks each selected handler's embedded `.tpl`
+files (template handlers via `templates.TemplateFSProvider`, language handlers
+via `lang.TemplateFSProvider` plus task fallback), resolves each through the
+same chain, and records every contributing descriptor as a sorted,
+deduplicated `;`-separated composite. A built-in file contributes
+`builtin@<version>` from the scbake build version. Any override file
+contributes `override:<hash>`, where the hash is SHA-256 of the canonical
+override path relative to the manifest root when they share a volume (symlinks
+resolved, casing preserved, absolute-path fallback across volumes). Any
+registry file contributes `registry:<name>@<version>#<cache-identity>`:
+`<version>` is the configured cache-manifest version (empty for an unversioned
+registry) and `<cache-identity>` is SHA-256 over the verified cache tree hash
+and download source key, so a re-pull that changes content or the download
+source URL changes the recorded identity. A literal configured version named
+`latest` stays distinct from the empty unversioned segment. Names and versions
+use `templateregistry.ValidateName` and `ValidateVersion` and are
+percent-encoded in the manifest when needed, so names with `@`/spaces and
+versions with slash/colon remain usable. Handlers with no `.tpl` files omit
+`source`; selected legacy entries refresh their source on the next mutating
+run, including clearing stale provenance when the planned source becomes empty.
 
 **How the cache is populated:**
 1. `scbake template registry add <name> <url>` — registers a remote source

@@ -26,6 +26,10 @@ type TemplateSource struct {
 	Tier string
 	// Registry is the supplying registry name when Tier is SourceRegistry.
 	Registry string
+	// Version is the cached registry version when Tier is SourceRegistry.
+	Version string
+	// Identity is the verified cache identity when Tier is SourceRegistry.
+	Identity string
 }
 
 // Label returns the user-facing name of the source tier, for example
@@ -89,11 +93,17 @@ func readTemplate(efs embed.FS, tplPath string, overrideDir, registryCacheDir, t
 	}
 
 	if registryCacheDir != "" {
-		cachePath, registryName := templateregistry.ResolveCacheEntry(registryCacheDir, templateName, tplPath, registries)
+		cachePath, registryName, version, identity := templateregistry.ResolveCacheEntryWithProvenance(
+			registryCacheDir, templateName, tplPath, registries)
 		if cachePath != "" {
 			content, err := fileutil.SafeReadFile(registryCacheDir, cachePath)
 			if err == nil {
-				return content, TemplateSource{Tier: SourceRegistry, Registry: registryName}, nil
+				return content, TemplateSource{
+					Tier:     SourceRegistry,
+					Registry: registryName,
+					Version:  version,
+					Identity: identity,
+				}, nil
 			}
 		}
 	}

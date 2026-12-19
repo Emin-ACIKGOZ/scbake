@@ -27,6 +27,15 @@ type SchemaProvider interface {
 	SchemaPath() string
 }
 
+// TemplateFSProvider is an optional interface implemented by language handlers
+// that ship embedded template files subject to override/registry resolution.
+type TemplateFSProvider interface {
+	Handler
+	// TemplateFS returns the embedded filesystem containing the handler's
+	// overridable template files.
+	TemplateFS() embed.FS
+}
+
 // Handler is the interface all language handlers must implement.
 type Handler interface {
 	// GetTasks takes a targetPath to be context-aware, and optional directories
