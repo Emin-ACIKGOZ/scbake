@@ -29,6 +29,30 @@ and Dependabot pull request artifacts are intentionally un-attested. See
 [INSTALLING.md](../docs/INSTALLING.md#verifying-a-release) for release
 signatures and SBOMs.
 
+## Secret scanning
+
+CI and the release workflow run [gitleaks](https://github.com/gitleaks/gitleaks),
+pinned to an exact release, against the working tree (`gitleaks dir`) and full git
+history (`gitleaks git --log-opts=--all`) using the shared `.gitleaks.toml` (which
+extends the upstream default rules). CI fetches full history, and the release
+workflow runs the same scan before building.
+
+False-positive policy:
+
+- **Real credentials are never suppressed.** Rotate or revoke the credential, remove
+  it from history, and treat the finding as an incident. Do not add an allowlist or
+  baseline entry to make CI pass.
+- **Prefer narrow inline exceptions.** For a verified false positive, add a
+  `gitleaks:allow` comment on the exact line (with a brief reason) rather than
+  disabling a rule or path.
+- **Allowlists are reviewed and narrow.** If an inline comment is impossible (for
+  example, generated fixtures), add the smallest path or pattern allowlist to
+  `.gitleaks.toml` with a comment explaining why it is safe. Never disable whole
+  rule groups, broadly ignore directories such as `tests/`, or use a baseline to
+  hide historical findings.
+- **Do not print candidate secrets.** The workflows pass `--redact` so scanner output
+  does not echo secret values.
+
 ## Disclosure Process
 
 Reported vulnerabilities will be reviewed and triaged as soon as possible.  

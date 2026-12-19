@@ -1,0 +1,9 @@
+# Copyright 2025 Emin Salih Açıkgöz
+# SPDX-License-Identifier: Apache-2.0
+#
+# Gitleaks configuration shared by the CI secret-scan job and the release
+# workflow. Extend the upstream default ruleset and add only narrow,
+# documented allowlists for false positives; see .github/SECURITY.md.
+
+[extend]
+useDefault = true

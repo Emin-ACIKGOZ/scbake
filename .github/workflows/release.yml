@@ -101,6 +101,25 @@ jobs:
             echo "Next version: ${next}"
           fi
 
+      - name: Install gitleaks
+        if: steps.version.outputs.version != ''
+        # Pinned to a released version. Gitleaks v8.30.1 still declares the
+        # legacy github.com/zricethezav/gitleaks/v8 module path.
+        # Manual tag re-releases check out older trees whose go.mod and
+        # setup-go install an older Go version with GOTOOLCHAIN=local; allow Go
+        # to fetch the toolchain gitleaks requires (go >= 1.24.11), matching the
+        # Install svu workaround above.
+        env:
+          GOTOOLCHAIN: auto
+        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
+
+      - name: Scan repository and history for secrets
+        if: steps.version.outputs.version != ''
+        run: |
+          set -euo pipefail
+          gitleaks dir --no-banner --redact .
+          gitleaks git --no-banner --redact --log-opts=--all .
+
       - name: Generate CHANGELOG.md
         if: steps.version.outputs.version != '' && github.event.inputs.tag == ''
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4
