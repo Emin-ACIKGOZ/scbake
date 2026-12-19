@@ -16,6 +16,14 @@ import (
 // Handler implements templates.Handler.
 type Handler struct{}
 
+var metadata = types.TemplateMetadata{
+	Description:      "Initialize a Git repository and create the initial commit",
+	RequiredBinaries: []string{"git"},
+}
+
+// TemplateMetadata implements templates.MetadataProvider.
+func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
+
 // gitCmd is the Git executable invoked for repository setup tasks.
 const gitCmd = "git"
 

@@ -30,6 +30,15 @@ type Handler struct{}
 // TemplateFS implements templates.TemplateFSProvider.
 func (h *Handler) TemplateFS() embed.FS { return templates }
 
+var metadata = types.TemplateMetadata{
+	Description:   "Add security and compliance files including a generated LICENSE",
+	RequiredFlags: []string{"--license", "--copyright-holder"},
+	SetKeys:       []string{"license", "copyright_holder"},
+}
+
+// TemplateMetadata implements templates.MetadataProvider.
+func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
+
 // SchemaFS implements templates.SchemaProvider.
 func (h *Handler) SchemaFS() embed.FS { return templates }
 

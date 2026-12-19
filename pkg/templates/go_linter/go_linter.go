@@ -18,6 +18,14 @@ type Handler struct{}
 // TemplateFS implements templates.TemplateFSProvider.
 func (h *Handler) TemplateFS() embed.FS { return templates }
 
+var metadata = types.TemplateMetadata{
+	Description:        "Create golangci-lint configuration (.golangci.yml)",
+	SupportedLanguages: []string{"go"},
+}
+
+// TemplateMetadata implements templates.MetadataProvider.
+func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
+
 // GetTasks returns the plan to create the Go linter configuration file.
 func (h *Handler) GetTasks(_ string, _ string, _ string) ([]types.Task, error) {
 	return tasks.BuildTemplateTasks(templates, types.PrioLinter, types.MaxLinter,
