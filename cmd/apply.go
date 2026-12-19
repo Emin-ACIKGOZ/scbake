@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"scbake/internal/core"
+	"scbake/internal/templateregistry"
 	"scbake/internal/types"
 	"scbake/internal/ui"
 
@@ -69,7 +70,6 @@ unless --force is set, in which case scbake prints a warning and continues.`,
 			return err
 		}
 
-		cacheDir, registryNames, registryPolicies := registryPolicy()
 		rc := core.RunContext{
 			LangFlag:            langFlag,
 			WithFlag:            withFlag,
@@ -79,14 +79,14 @@ unless --force is set, in which case scbake prints a warning and continues.`,
 			Force:               force,           // force is the global flag.
 			ConflictStrategy:    conflictStrategyFlag,
 			TemplateDir:         resolvedTemplateDir,
-			RegistryCacheDir:    cacheDir,
-			RegistryNames:       registryNames,
-			RegistryPolicies:    registryPolicies,
 			License:             licenseFlag,
 			CopyrightHolder:     copyrightHolderFlag,
 			SetVars:             setVars,
 			Ctx:                 cmd.Context(),
 			AllowAncestorSearch: allowAncestorSearch,
+			ResolveRegistryPolicy: func(langName string, withTemplates []string) (string, []string, []templateregistry.RegistryPolicy, error) {
+				return registryPolicy(langName, withTemplates)
+			},
 		}
 
 		// Initialize modular UI reporter using the factory
