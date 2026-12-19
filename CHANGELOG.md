@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **core:** Guard language and mixed-source provenance on update (#318)
 - **templates:** Reject incompatible template languages before execution (#320)
 - **registry:** Include config path in registry parse errors (#322)
+- **cmd:** Fail registry-backed runs on corrupt config (#323)
 
 ### Continuous Integration
 
