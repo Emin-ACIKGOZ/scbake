@@ -30,9 +30,6 @@ var metadata = types.TemplateMetadata{
 // TemplateMetadata implements templates.MetadataProvider.
 func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
 
-// SupportsLanguage implements templates.CompatibilityProvider.
-func (h *Handler) SupportsLanguage(language string) bool { return metadata.SupportsLanguage(language) }
-
 // Handler resolves registry-cached templates at plan time, so it implements the
 // optional types.RegistryAwareHandler interface used by core.
 var _ types.RegistryAwareHandler = (*Handler)(nil)

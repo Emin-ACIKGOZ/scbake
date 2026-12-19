@@ -111,23 +111,36 @@ func findTemplateConflicts(with []string, languages []string) ([]templateConflic
 		if err != nil {
 			return nil, err
 		}
+		predicate, err := templates.HasCompatibilityPredicate(name)
+		if err != nil {
+			return nil, err
+		}
+		supportedLanguages := meta.SupportedLanguages
+		if predicate {
+			// The handler predicate is authoritative and may disagree with its
+			// discovery metadata, so metadata must not be rendered as the
+			// reason for rejection.
+			supportedLanguages = nil
+		}
 		conflicts = append(conflicts, templateConflict{
 			name:      name,
-			supported: meta.SupportedLanguages,
+			supported: supportedLanguages,
 			languages: languages,
 		})
 	}
 	return conflicts, nil
 }
 
-// String renders a conflict with the supported and target language sets.
+// String renders a conflict with the target language set and, when language
+// metadata is authoritative, the metadata's supported languages.
 func (c templateConflict) String() string {
-	supported := "unknown"
-	if len(c.supported) > 0 {
-		supported = strings.Join(c.supported, ", ")
+	languages := strings.Join(c.languages, ", ")
+	if len(c.supported) == 0 {
+		return fmt.Sprintf("template %q does not support target project language(s) %s",
+			c.name, languages)
 	}
 	return fmt.Sprintf("template %q does not support target project language(s) %s (supported languages: %s)",
-		c.name, strings.Join(c.languages, ", "), supported)
+		c.name, languages, strings.Join(c.supported, ", "))
 }
 
 // targetProjectLanguages returns the sorted, deduplicated languages relevant to

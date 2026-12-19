@@ -78,22 +78,18 @@ type CompatibilityProvider interface {
 	SupportsLanguage(language string) bool
 }
 
-// Compile-time guards: every built-in template must publish discovery metadata
-// and language-specific handlers must implement the compatibility predicate.
+// Compile-time guards: every built-in template must publish discovery metadata.
 var (
-	_ MetadataProvider      = (*makefile.Handler)(nil)
-	_ MetadataProvider      = (*cighub.Handler)(nil)
-	_ MetadataProvider      = (*editorconfig.Handler)(nil)
-	_ MetadataProvider      = (*golinter.Handler)(nil)
-	_ MetadataProvider      = (*mavenlinter.Handler)(nil)
-	_ MetadataProvider      = (*sveltelinter.Handler)(nil)
-	_ MetadataProvider      = (*community.Handler)(nil)
-	_ MetadataProvider      = (*compliance.Handler)(nil)
-	_ MetadataProvider      = (*devcontainer.Handler)(nil)
-	_ MetadataProvider      = (*git.Handler)(nil)
-	_ CompatibilityProvider = (*golinter.Handler)(nil)
-	_ CompatibilityProvider = (*mavenlinter.Handler)(nil)
-	_ CompatibilityProvider = (*sveltelinter.Handler)(nil)
+	_ MetadataProvider = (*makefile.Handler)(nil)
+	_ MetadataProvider = (*cighub.Handler)(nil)
+	_ MetadataProvider = (*editorconfig.Handler)(nil)
+	_ MetadataProvider = (*golinter.Handler)(nil)
+	_ MetadataProvider = (*mavenlinter.Handler)(nil)
+	_ MetadataProvider = (*sveltelinter.Handler)(nil)
+	_ MetadataProvider = (*community.Handler)(nil)
+	_ MetadataProvider = (*compliance.Handler)(nil)
+	_ MetadataProvider = (*devcontainer.Handler)(nil)
+	_ MetadataProvider = (*git.Handler)(nil)
 )
 
 var (
@@ -191,6 +187,22 @@ func SupportsLanguage(tmplName, language string) (bool, error) {
 		return mp.TemplateMetadata().SupportsLanguage(language), nil
 	}
 	return true, nil
+}
+
+// HasCompatibilityPredicate reports whether tmplName implements the optional
+// CompatibilityProvider predicate. When true, that predicate is authoritative
+// for compatibility and may disagree with TemplateMetadata; when false,
+// compatibility is derived from metadata SupportedLanguages.
+func HasCompatibilityPredicate(tmplName string) (bool, error) {
+	handlersLock.RLock()
+	defer handlersLock.RUnlock()
+
+	h, ok := handlers[tmplName]
+	if !ok {
+		return false, fmt.Errorf("unknown template: %s", util.Sanitize(tmplName))
+	}
+	_, ok = h.(CompatibilityProvider)
+	return ok, nil
 }
 
 // ListTemplates returns the sorted names of all supported templates.

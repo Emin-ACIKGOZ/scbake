@@ -218,3 +218,26 @@ func TestTemplateMetadataSupportsLanguage(t *testing.T) {
 		t.Error("empty language is unknown compatibility and should be allowed")
 	}
 }
+
+// TestHasCompatibilityPredicate distinguishes built-in metadata-backed
+// handlers from custom handlers that override compatibility with a predicate.
+func TestHasCompatibilityPredicate(t *testing.T) {
+	if has, err := HasCompatibilityPredicate("svelte_linter"); err != nil || has {
+		t.Errorf("HasCompatibilityPredicate(svelte_linter) = %v, %v; want false, nil", has, err)
+	}
+	if _, err := HasCompatibilityPredicate("compat-missing-template"); err == nil {
+		t.Fatal("HasCompatibilityPredicate(unknown) = nil error, want error")
+	}
+
+	const metadataName = "compat-test-has-predicate-metadata-only"
+	registerTestHandler(t, metadataName, metadataOnlyHandler{})
+	if has, err := HasCompatibilityPredicate(metadataName); err != nil || has {
+		t.Errorf("HasCompatibilityPredicate(metadata-only) = %v, %v; want false, nil", has, err)
+	}
+
+	const overrideName = "compat-test-has-predicate-override"
+	registerTestHandler(t, overrideName, predicateOverrideHandler{})
+	if has, err := HasCompatibilityPredicate(overrideName); err != nil || !has {
+		t.Errorf("HasCompatibilityPredicate(predicate override) = %v, %v; want true, nil", has, err)
+	}
+}

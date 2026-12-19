@@ -27,7 +27,7 @@ func TestCheckTemplateCompatibility(t *testing.T) { //nolint:cyclop // table of 
 		if err == nil {
 			t.Fatal("svelte_linter on go = nil, want incompatibility error")
 		}
-		for _, want := range []string{"svelte_linter", "go", "svelte", "--force"} {
+		for _, want := range []string{"svelte_linter", "go", "svelte", "supported languages: svelte", "--force"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error = %q, want it to contain %q", err, want)
 			}
@@ -271,6 +271,73 @@ func TestRunApplyCompatibilityPreflight(t *testing.T) { //nolint:cyclop // regre
 	}
 	if len(m.Projects) != 1 || m.Projects[0].Language != "go" {
 		t.Errorf("forced apply changed project metadata: %+v", m.Projects)
+	}
+}
+
+type predicateOverrideConflictHandler struct {
+	meta types.TemplateMetadata
+}
+
+func (predicateOverrideConflictHandler) GetTasks(string, string, string) ([]types.Task, error) {
+	return nil, nil
+}
+
+func (h predicateOverrideConflictHandler) TemplateMetadata() types.TemplateMetadata {
+	return h.meta
+}
+
+func (predicateOverrideConflictHandler) SupportsLanguage(language string) bool {
+	return language == "go"
+}
+
+// TestCheckTemplateCompatibilityPredicateOverrideDiagnostic verifies conflict
+// errors and force warnings omit metadata SupportedLanguages when a handler
+// predicate overrides that metadata.
+func TestCheckTemplateCompatibilityPredicateOverrideDiagnostic(t *testing.T) {
+	cases := []struct {
+		name string
+		meta types.TemplateMetadata
+	}{
+		{
+			name: "compat-test-predicate-overrides-metadata",
+			meta: types.TemplateMetadata{SupportedLanguages: []string{"svelte"}},
+		},
+		{
+			name: "compat-test-predicate-only",
+			meta: types.TemplateMetadata{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			templates.Register(tc.name, predicateOverrideConflictHandler{meta: tc.meta})
+
+			err := CheckTemplateCompatibility([]string{tc.name}, []string{"svelte"}, false)
+			if err == nil {
+				t.Fatal("predicate rejection = nil, want incompatibility error")
+			}
+			for _, want := range []string{tc.name, "svelte", "--force"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %q, want it to contain %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "supported languages") {
+				t.Errorf("predicate-authoritative error rendered metadata: %q", err)
+			}
+
+			var warnErr error
+			_, stderr := captureManageOutput(t, func() {
+				warnErr = CheckTemplateCompatibility([]string{tc.name}, []string{"svelte"}, true)
+			})
+			if warnErr != nil {
+				t.Fatalf("forced predicate rejection = %v, want nil", warnErr)
+			}
+			if !strings.Contains(stderr, "Warning") || !strings.Contains(stderr, "--force") {
+				t.Errorf("forced warning = %q, want warning and --force", stderr)
+			}
+			if strings.Contains(stderr, "supported languages") {
+				t.Errorf("predicate-authoritative warning rendered metadata: %q", stderr)
+			}
+		})
 	}
 }
 
