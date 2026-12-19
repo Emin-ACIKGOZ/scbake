@@ -32,6 +32,11 @@ func TestValidateManifestFieldsRejectsInvalidUTF8(t *testing.T) {
 			want: "template name",
 		},
 		{
+			name: "template source",
+			m:    &types.Manifest{Templates: []types.Template{{Name: "x", Path: ".", Source: bad}}},
+			want: "invalid source",
+		},
+		{
 			name: "metadata value",
 			m:    &types.Manifest{Metadata: map[string]string{"copyright_holder": bad}},
 			want: `metadata "copyright_holder"`,
