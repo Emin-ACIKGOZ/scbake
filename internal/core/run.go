@@ -187,6 +187,10 @@ func runApplyWithManifest(
 		return fmt.Errorf("could not determine project path: %w", err)
 	}
 
+	if err := preflightApplySelection(rc, m, rootPath, projectPath); err != nil {
+		return err
+	}
+
 	// Git identity and skip preflight ran in RunApply before the root lock so
 	// acquisition cannot leave .scbake behind on a prerequisite failure.
 	// `update` only reconciles managed files and never initializes a repository.
