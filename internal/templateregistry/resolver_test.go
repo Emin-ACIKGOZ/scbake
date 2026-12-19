@@ -8,27 +8,56 @@ import (
 
 // writeValidManifest records a manifest matching tplDir's current contents so
 // tests exercise the verified cache-hit path.
+func testRegistryURL(name string) string {
+	return "https://" + name + ".example/v1"
+}
+
 func writeValidManifest(t *testing.T, tplDir, name string) {
+	t.Helper()
+	writeValidManifestFor(t, tplDir, name, "", testRegistryURL(filepath.Base(filepath.Dir(tplDir))))
+}
+
+func writeValidManifestFor(t *testing.T, tplDir, name, version, baseURL string) {
 	t.Helper()
 	hash, err := hashTree(tplDir)
 	if err != nil {
 		t.Fatalf("hashTree failed: %v", err)
 	}
-	if err := writeCacheManifest(tplDir+manifestSuffix, name, hash, "", ""); err != nil {
+	source := cacheSourceKey(registryDownloadURL(baseURL, version, name))
+	if err := writeCacheManifest(tplDir+manifestSuffix, name, hash, version, source); err != nil {
 		t.Fatalf("writeCacheManifest failed: %v", err)
 	}
 }
 
+// testCachePolicies builds trusted policies for the named registries using
+// each cache tree's current hash and the default test registry URL.
+func testCachePolicies(t *testing.T, cacheDir, templateName string, names []string) []RegistryPolicy {
+	t.Helper()
+	policies := make([]RegistryPolicy, 0, len(names))
+	for _, name := range names {
+		pin := ""
+		if hash, err := hashTree(filepath.Join(cacheDir, name, templateName)); err == nil {
+			pin = hash
+		}
+		policies = append(policies, RegistryPolicy{
+			Name: name,
+			URL:  testRegistryURL(name),
+			Pins: map[string]string{templateName: pin},
+		})
+	}
+	return policies
+}
+
 func TestResolveCachePath_NotFound(t *testing.T) {
 	dir := t.TempDir()
-	result, _ := ResolveCacheEntry(dir, "", "some/file.tpl", nil)
+	result, _ := ResolveCacheEntryWithPolicies(dir, "", "some/file.tpl", testCachePolicies(t, dir, "", nil))
 	if result != "" {
 		t.Errorf("expected empty for empty cache, got %q", result)
 	}
 }
 
 func TestResolveCachePath_EmptyCacheDir(t *testing.T) {
-	result, _ := ResolveCacheEntry("", "", "some/file.tpl", nil)
+	result, _ := ResolveCacheEntryWithPolicies("", "", "some/file.tpl", testCachePolicies(t, "", "", nil))
 	if result != "" {
 		t.Errorf("expected empty for empty cache dir, got %q", result)
 	}
@@ -49,7 +78,7 @@ func TestResolveCachePath_FindsFile(t *testing.T) {
 	}
 	writeValidManifest(t, tplDir, "go-api")
 
-	result, _ := ResolveCacheEntry(dir, "go-api", "templates/main.go.tpl", []string{"acme"})
+	result, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "templates/main.go.tpl", testCachePolicies(t, dir, "go-api", []string{"acme"}))
 	if result == "" {
 		t.Fatal("expected non-empty result for existing file")
 	}
@@ -85,7 +114,7 @@ func TestResolveCachePath_SearchesAllRegistries(t *testing.T) {
 	}
 	writeValidManifest(t, tplDir, "go-api")
 
-	result, _ := ResolveCacheEntry(dir, "go-api", "shared.tpl", []string{"registry-a", "registry-b"})
+	result, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "shared.tpl", testCachePolicies(t, dir, "go-api", []string{"registry-a", "registry-b"}))
 	if result == "" {
 		t.Fatal("expected to find file in registry-b")
 	}
@@ -110,7 +139,7 @@ func TestResolveCachePath_NestedTemplateDir(t *testing.T) {
 	writeValidManifest(t, tplDir, "editorconfig")
 
 	// The requested template name constrains the nested lookup to "editorconfig".
-	result, _ := ResolveCacheEntry(dir, "editorconfig", "main.go.tpl", []string{"acme"})
+	result, _ := ResolveCacheEntryWithPolicies(dir, "editorconfig", "main.go.tpl", testCachePolicies(t, dir, "editorconfig", []string{"acme"}))
 	if result == "" {
 		t.Fatal("expected non-empty result for file in nested template dir")
 	}
@@ -148,7 +177,7 @@ func TestResolveCachePath_ConstrainsToRequestedTemplate(t *testing.T) {
 	writeValidManifest(t, aDir, "a")
 	writeValidManifest(t, bDir, "b")
 
-	result, _ := ResolveCacheEntry(dir, "a", "main.go.tpl", []string{"acme"})
+	result, _ := ResolveCacheEntryWithPolicies(dir, "a", "main.go.tpl", testCachePolicies(t, dir, "a", []string{"acme"}))
 	if result != aPath {
 		t.Fatalf("expected template a's file %q, got %q", aPath, result)
 	}
@@ -159,7 +188,7 @@ func TestResolveCachePath_ConstrainsToRequestedTemplate(t *testing.T) {
 	// Requesting b must return b's file too. The old sibling scan returned the
 	// first match in directory order ("a"), so this direction catches the bug
 	// regardless of which directory sorts first.
-	result, _ = ResolveCacheEntry(dir, "b", "main.go.tpl", []string{"acme"})
+	result, _ = ResolveCacheEntryWithPolicies(dir, "b", "main.go.tpl", testCachePolicies(t, dir, "b", []string{"acme"}))
 	if result != bPath {
 		t.Fatalf("expected template b's file %q, got %q", bPath, result)
 	}
@@ -185,7 +214,7 @@ func TestResolveCachePath_IgnoresTamperedTemplate(t *testing.T) {
 	}
 	writeValidManifest(t, tplDir, "go-api")
 
-	if got, _ := ResolveCacheEntry(dir, "go-api", "main.go.tpl", []string{"acme"}); got != tplPath {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "main.go.tpl", testCachePolicies(t, dir, "go-api", []string{"acme"})); got != tplPath {
 		t.Fatalf("expected verified template to resolve to %q, got %q", tplPath, got)
 	}
 
@@ -194,7 +223,7 @@ func TestResolveCachePath_IgnoresTamperedTemplate(t *testing.T) {
 	if err := os.WriteFile(tplPath, []byte("attacker"), 0644); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
-	if got, _ := ResolveCacheEntry(dir, "go-api", "main.go.tpl", []string{"acme"}); got != "" {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "main.go.tpl", testCachePolicies(t, dir, "go-api", []string{"acme"})); got != "" {
 		t.Errorf("expected tampered template to be ignored, got %q", got)
 	}
 }
@@ -213,7 +242,7 @@ func TestResolveCachePath_IgnoresUnmanifestedTemplate(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	if got, _ := ResolveCacheEntry(dir, "go-api", "main.go.tpl", []string{"acme"}); got != "" {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "main.go.tpl", testCachePolicies(t, dir, "go-api", []string{"acme"})); got != "" {
 		t.Errorf("expected template without a manifest to be ignored, got %q", got)
 	}
 }
@@ -247,7 +276,7 @@ func TestResolveCachePath_PrefersVerifiedTemplateOverLegacyFlat(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	got, _ := ResolveCacheEntry(dir, "go-api", "main.go.tpl", []string{"acme"})
+	got, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "main.go.tpl", testCachePolicies(t, dir, "go-api", []string{"acme"}))
 	if got != nestedPath {
 		t.Fatalf("expected verified per-template file %q, got %q", nestedPath, got)
 	}
@@ -272,7 +301,7 @@ func TestResolveCachePath_IgnoresFlatLegacyFile(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	if got, _ := ResolveCacheEntry(dir, "go-api", "main.go.tpl", []string{"acme"}); got != "" {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "go-api", "main.go.tpl", testCachePolicies(t, dir, "go-api", []string{"acme"})); got != "" {
 		t.Errorf("expected flat legacy file to be ignored, got %q", got)
 	}
 }
@@ -306,7 +335,7 @@ func TestResolveCachePath_UsesInsertionOrderOverAlphabetical(t *testing.T) {
 		writeValidManifest(t, tplDir, "go-api")
 	}
 
-	got, _ := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"zeta", "alpha"})
+	got, _ := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"zeta", "alpha"}))
 	want := filepath.Join(cacheDir, "zeta", "go-api", "main.go.tpl")
 	if got != want {
 		t.Fatalf("expected the first-added registry to win: got %q, want %q", got, want)
@@ -336,7 +365,7 @@ func TestResolveCachePath_SameNameWrapper(t *testing.T) {
 	writeTestFile(t, wrappedPath, "wrapped content")
 	writeValidManifest(t, tplDir, "makefile")
 
-	got, _ := ResolveCacheEntry(dir, "makefile", "makefile.tpl", []string{"acme"})
+	got, _ := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"}))
 	if got != wrappedPath {
 		t.Fatalf("expected same-name wrapper file %q, got %q", wrappedPath, got)
 	}
@@ -351,7 +380,7 @@ func TestResolveCachePath_RejectsVersionedWrapper(t *testing.T) {
 	writeTestFile(t, filepath.Join(tplDir, "repo-1.2.3", "makefile.tpl"), "content")
 	writeValidManifest(t, tplDir, "makefile")
 
-	if got, _ := ResolveCacheEntry(dir, "makefile", "makefile.tpl", []string{"acme"}); got != "" {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"})); got != "" {
 		t.Errorf("expected versioned wrapper to be ignored, got %q", got)
 	}
 }
@@ -366,12 +395,12 @@ func TestResolveCachePath_IgnoresTamperedWrappedTemplate(t *testing.T) {
 	writeTestFile(t, wrappedPath, "trusted")
 	writeValidManifest(t, tplDir, "makefile")
 
-	if got, _ := ResolveCacheEntry(dir, "makefile", "makefile.tpl", []string{"acme"}); got != wrappedPath {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"})); got != wrappedPath {
 		t.Fatalf("expected verified wrapped template to resolve to %q, got %q", wrappedPath, got)
 	}
 
 	writeTestFile(t, wrappedPath, "attacker")
-	if got, _ := ResolveCacheEntry(dir, "makefile", "makefile.tpl", []string{"acme"}); got != "" {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"})); got != "" {
 		t.Errorf("expected tampered wrapped template to be ignored, got %q", got)
 	}
 }
@@ -391,7 +420,7 @@ func TestResolveCachePath_DoesNotSearchSiblingTemplates(t *testing.T) {
 	writeTestFile(t, filepath.Join(otherDir, "makefile.tpl"), "sibling content")
 	writeValidManifest(t, otherDir, "other")
 
-	if got, _ := ResolveCacheEntry(dir, "makefile", "makefile.tpl", []string{"acme"}); got != "" {
+	if got, _ := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"})); got != "" {
 		t.Errorf("expected sibling template not to be searched, got %q", got)
 	}
 }
@@ -417,7 +446,7 @@ func TestResolveCachePath_RejectsEscapingPaths(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, _ := ResolveCacheEntry(dir, "makefile", tt.tplPath, []string{"acme"}); got != "" {
+			if got, _ := ResolveCacheEntryWithPolicies(dir, "makefile", tt.tplPath, testCachePolicies(t, dir, "makefile", []string{"acme"})); got != "" {
 				t.Errorf("expected %q to be rejected, got %q", tt.tplPath, got)
 			}
 		})
@@ -517,7 +546,7 @@ func TestResolveCacheEntryRejectsDirectoryCandidate(t *testing.T) {
 	writeTestFile(t, filepath.Join(tplDir, "ok.tpl"), "content")
 	writeValidManifest(t, tplDir, "tmpl")
 
-	if got, reg := ResolveCacheEntry(cacheDir, "tmpl", "nested", []string{"acme"}); got != "" || reg != "" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "tmpl", "nested", testCachePolicies(t, cacheDir, "tmpl", []string{"acme"})); got != "" || reg != "" {
 		t.Errorf("ResolveCacheEntry returned a directory: (%q, %q)", got, reg)
 	}
 }
@@ -575,5 +604,24 @@ func TestLookupPath_RejectsEscapingPaths(t *testing.T) {
 				t.Errorf("LookupPath(%q, %q, %q) = %q, want %q", cacheDir, tt.registryName, tt.tplPath, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestResolveCacheEntry_RejectsManifestForDifferentTemplate verifies that the
+// pinned cache manifest is bound to the requested template name. A verified
+// tree whose manifest belongs to another template must not be rendered.
+func TestResolveCacheEntry_RejectsManifestForDifferentTemplate(t *testing.T) {
+	dir := t.TempDir()
+	tplDir := filepath.Join(dir, "acme", "makefile")
+	writeTestFile(t, filepath.Join(tplDir, "makefile.tpl"), "content")
+	writeValidManifest(t, tplDir, "other-template")
+
+	if got, gotReg := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"})); got != "" || gotReg != "" {
+		t.Fatalf("ResolveCacheEntry accepted manifest for another template: (%q, %q)", got, gotReg)
+	}
+
+	writeValidManifest(t, tplDir, "makefile")
+	if got, gotReg := ResolveCacheEntryWithPolicies(dir, "makefile", "makefile.tpl", testCachePolicies(t, dir, "makefile", []string{"acme"})); got != filepath.Join(tplDir, "makefile.tpl") || gotReg != "acme" {
+		t.Fatalf("ResolveCacheEntry with matching manifest name = (%q, %q)", got, gotReg)
 	}
 }

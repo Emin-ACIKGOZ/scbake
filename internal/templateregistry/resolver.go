@@ -6,64 +6,41 @@ import (
 	"sort"
 )
 
-// ResolveCacheEntry checks the registry cache for a template file belonging to
-// the requested template. It searches cached registries in precedence order,
-// limited to registries that are configured (registries). It returns the
-// verified path and the name of the registry that supplies it, or
-// ("", "") when no configured registry supplies the file.
+// ResolveCacheEntryWithPoliciesAndProvenance checks the registry cache for a
+// template file belonging to the requested template against trusted configured
+// registry policies in precedence order. It returns the verified path,
+// supplying registry name, manifest version, and verified cache identity, or
+// zero values when no configured policy supplies a verified file.
 //
-// Membership is config-derived: a cached directory is only eligible when its
-// name appears in registries. An unconfigured cache directory is inert even
-// when it verifies against its manifest; it is never read, so deleting or
-// hand-editing registries.json disables it rather than letting stale content
-// shadow an embedded template. Nil and empty registries disable the registry
-// tier (fail closed); there is deliberately no "scan every directory" default.
-// Names that are not safe single path segments are ignored.
+// Membership is config-derived: only policies supplied by the configured
+// registries participate; an unconfigured cache directory is inert even when it
+// has a valid manifest. Nil and empty policies disable the registry tier (fail
+// closed); names that are not safe single path segments are ignored.
 //
-// Precedence is explicit and deterministic: registries are visited in the order
-// they appear in registries, which the caller builds from the config in
-// insertion order. This is independent of the registry name, so an
-// alphabetically earlier registry does not silently shadow a later one. The
-// cache's .registry-order.json file is deliberately ignored: it is still
-// written for older binaries, but it must not override the running process's
-// configured order.
+// Precedence follows the policy order (registry config insertion order). The
+// cache's .registry-order.json file is deliberately ignored.
+//
+// A cached template is eligible only when its sibling manifest and freshly
+// computed tree hash match all trusted policy facts: the configured per-template
+// SHA-256 pin, template name, configured version, and download source URL. The
+// pin lives outside the cache (registry config or explicit pull digest), so an
+// attacker who rewrites both the cache tree and its sibling manifest cannot make
+// unpinned content eligible. A version, URL, or pin change makes the old cache
+// inert until a verified pull replaces it; resolution falls through to built-in
+// or local overrides. Any missing/invalid pin or manifest fails closed.
 //
 // It only consults the verified per-template layouts
 // <registry>/<templateName>/<cleanPath> and, for an archive with a single
 // top-level wrapper directory named exactly like the template,
-// <registry>/<templateName>/<templateName>/<cleanPath>. Any other wrapper shape
-// must be selected with --subdirectory when the registry is added. Both
-// candidates must resolve strictly inside the verified template directory
-// before they are returned, so a ../ path can never escape it. The requested
-// template name is always non-empty and constrains the lookup, preventing a
-// request for one template from resolving to a different template's file that
-// happens to share a name.
-//
-// The lookup is fail-closed: the template directory is only consulted when its
-// integrity manifest verifies against a freshly computed tree hash. A poisoned
-// directory, a cache written before manifests existed, or an empty template
-// tree is skipped so its content is never rendered; it will be re-pulled on the
-// next Pull.
-//
-// There is deliberately no flat/legacy fallback: Pull and PullFromURL have
-// always written the per-template layout, and an unverified <registry>/<cleanPath>
-// file could otherwise be planted locally and rendered, defeating the manifest
-// check.
-func ResolveCacheEntry(cacheDir, templateName, tplPath string, registries []string) (cachePath, registryName string) {
-	cachePath, registryName, _, _ = ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath, registries)
-	return cachePath, registryName
-}
-
-// ResolveCacheEntryWithProvenance is ResolveCacheEntry with the version and
-// verified cache identity from the cache manifest. The identity covers both the
-// verified tree hash and the download source key.
-func ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath string, registries []string) (cachePath, registryName, version, identity string) {
+// <registry>/<templateName>/<templateName>/<cleanPath>. Both candidates must
+// resolve strictly inside the verified template directory before return.
+func ResolveCacheEntryWithPoliciesAndProvenance(cacheDir, templateName, tplPath string, policies []RegistryPolicy) (cachePath, registryName, version, identity string) {
 	if cacheDir == "" || ValidateName(templateName) != nil {
 		return "", "", "", ""
 	}
 
-	order, ok := allowedRegistryOrder(registries)
-	if !ok {
+	order, byName := orderedRegistryPolicies(policies)
+	if len(order) == 0 {
 		return "", "", "", ""
 	}
 
@@ -74,7 +51,8 @@ func ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath string, reg
 
 	cleanPath := filepath.Clean(tplPath)
 	for _, registryDir := range dirs {
-		if found, ver, id := resolveInRegistry(cacheDir, registryDir, templateName, cleanPath); found != "" {
+		policy := byName[registryDir]
+		if found, ver, id := resolveInRegistry(cacheDir, policy, templateName, cleanPath); found != "" {
 			return found, registryDir, ver, id
 		}
 	}
@@ -82,26 +60,56 @@ func ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath string, reg
 	return "", "", "", ""
 }
 
-// allowedRegistryOrder maps each valid configured registry name to its position
-// in registries. The first occurrence of a duplicated name wins, so the map
-// rank matches the caller's configured precedence. It reports false when no
-// valid name remains, which disables the registry tier (fail closed).
-func allowedRegistryOrder(registries []string) (map[string]int, bool) {
-	order := make(map[string]int, len(registries))
-	for _, name := range registries {
-		if ValidateName(name) != nil {
-			continue
-		}
-		if _, seen := order[name]; seen {
-			continue
-		}
-		order[name] = len(order)
+// ResolveCacheEntryWithPolicies is ResolveCacheEntryWithPoliciesAndProvenance
+// without the manifest version and cache identity.
+func ResolveCacheEntryWithPolicies(cacheDir, templateName, tplPath string, policies []RegistryPolicy) (cachePath, registryName string) {
+	cachePath, registryName, _, _ = ResolveCacheEntryWithPoliciesAndProvenance(cacheDir, templateName, tplPath, policies)
+	return cachePath, registryName
+}
+
+// ResolveCacheEntry checks the registry cache for a template file belonging to
+// the requested template. Names alone carry no trusted pin, so it resolves
+// policies from the process's configured registry config only when cacheDir
+// matches the default cache root; otherwise it fails closed. Callers should
+// prefer ResolveCacheEntryWithPolicies with explicit trusted policies.
+func ResolveCacheEntry(cacheDir, templateName, tplPath string, registries []string) (cachePath, registryName string) {
+	cachePath, registryName, _, _ = ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath, registries)
+	return cachePath, registryName
+}
+
+// ResolveCacheEntryWithProvenance is ResolveCacheEntry with the manifest version
+// and verified cache identity (tree hash plus download source key). It retains
+// the name-only signature for provenance callers, resolving trusted pins from
+// the configured default registry config and failing closed when absent.
+func ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath string, registries []string) (cachePath, registryName, version, identity string) {
+	policies := DefaultPoliciesForCache(cacheDir, registries)
+	if len(policies) == 0 {
+		return "", "", "", ""
 	}
-	return order, len(order) > 0
+	return ResolveCacheEntryWithPoliciesAndProvenance(cacheDir, templateName, tplPath, policies)
+}
+
+// orderedRegistryPolicies deduplicates policies by name in precedence order.
+// The first occurrence of a duplicated name wins. Invalid registry names are
+// skipped, and an empty result disables the registry tier (fail closed).
+func orderedRegistryPolicies(policies []RegistryPolicy) (map[string]int, map[string]RegistryPolicy) {
+	order := make(map[string]int, len(policies))
+	byName := make(map[string]RegistryPolicy, len(policies))
+	for _, policy := range policies {
+		if ValidateName(policy.Name) != nil {
+			continue
+		}
+		if _, seen := order[policy.Name]; seen {
+			continue
+		}
+		order[policy.Name] = len(order)
+		byName[policy.Name] = policy
+	}
+	return order, byName
 }
 
 // eligibleRegistryDirs returns the cached registry directories that are
-// configured, ordered by their rank in the configured allowlist. Directories
+// configured, ordered by their rank in the configured policy list. Directories
 // that are not configured (including .evict-* staging paths) are discarded
 // before any content is read.
 func eligibleRegistryDirs(cacheDir string, order map[string]int) ([]string, error) {
@@ -133,22 +141,24 @@ func registryEligible(name string, order map[string]int) bool {
 	return ValidateName(name) == nil
 }
 
-// resolveInRegistry returns the verified path of cleanPath within the requested
-// template directory of a single cached registry, or the empty string when the
-// registry name is unsafe, the directory does not verify against its manifest,
-// or the file is absent.
-func resolveInRegistry(cacheDir, registryDir, templateName, cleanPath string) (string, string, string) {
-	if ValidateName(registryDir) != nil {
+// resolveInRegistry returns the verified path, manifest version, and verified
+// cache identity of cleanPath within one configured registry policy, or zero
+// values when the policy lacks a valid pin, the directory does not verify
+// against that pin and configured source identity, or the file is absent.
+func resolveInRegistry(cacheDir string, policy RegistryPolicy, templateName, cleanPath string) (string, string, string) {
+	if ValidateName(policy.Name) != nil {
+		return "", "", ""
+	}
+	pin := policy.Pins[templateName]
+	if ValidatePin(pin) != nil {
 		return "", "", ""
 	}
 
-	// Per-template layout: <registry>/<templateName>/<cleanPath>. The
-	// requested template name constrains the lookup; sibling template
-	// directories are never searched. The directory must verify against its
-	// manifest before any file is returned.
-	tplDir := filepath.Join(cacheDir, registryDir, templateName)
-	mf, ok := verifiedCacheManifest(tplDir)
-	if !ok {
+	tplDir := filepath.Join(cacheDir, policy.Name, templateName)
+	source := cacheSourceKey(registryDownloadURL(policy.URL, policy.Version, templateName))
+	manifestPath := tplDir + manifestSuffix
+	mf := verifiedPinnedCacheManifest(tplDir, manifestPath, templateName, policy.Version, source, pin)
+	if mf == nil {
 		return "", "", ""
 	}
 	identity := cacheProvenanceIdentity(mf)

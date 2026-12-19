@@ -269,8 +269,10 @@ func issue139RegistryServer(t *testing.T) *httptest.Server {
 func TestIssue139_RegistryProvenanceVersionAndNameChange(t *testing.T) { //nolint:cyclop // multi-step registry provenance contract
 	work := issue139Setup(t)
 	srv := issue139RegistryServer(t)
+	pinV1 := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# REGISTRY v1\n"})
+	pinV2 := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# REGISTRY v2\n"})
 
-	if out, err := runCLI("template", "registry", "add", "team", srv.URL, "--version", "v1"); err != nil {
+	if out, err := runCLI("template", "registry", "add", "team", srv.URL, "--version", "v1", "--pin", "editorconfig="+pinV1); err != nil {
 		t.Fatalf("registry add v1: %v\n%s", err, out)
 	}
 	if out, err := runCLI("template", "pull", "editorconfig", "--registry", "team"); err != nil {
@@ -294,7 +296,7 @@ func TestIssue139_RegistryProvenanceVersionAndNameChange(t *testing.T) { //nolin
 	// Reconfigure and re-pull the same registry at v2.
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "team"},
-		{"template", "registry", "add", "team", srv.URL, "--version", "v2"},
+		{"template", "registry", "add", "team", srv.URL, "--version", "v2", "--pin", "editorconfig=" + pinV2},
 		{"template", "pull", "editorconfig", "--registry", "team"},
 	} {
 		if out, err := runCLI(args...); err != nil {
@@ -321,7 +323,7 @@ func TestIssue139_RegistryProvenanceVersionAndNameChange(t *testing.T) { //nolin
 	// source identity too.
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "team"},
-		{"template", "registry", "add", "other", srv.URL, "--version", "v2"},
+		{"template", "registry", "add", "other", srv.URL, "--version", "v2", "--pin", "editorconfig=" + pinV2},
 		{"template", "pull", "editorconfig", "--registry", "other"},
 	} {
 		if out, err := runCLI(args...); err != nil {
