@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **registry:** Include config path in registry parse errors (#322)
 - **cmd:** Fail registry-backed runs on corrupt config (#323)
 - **transaction:** Implement process start tokens on macOS and Windows (#324)
+- **transaction:** Require confirmation for unverified live journals (#325)
 
 ### Continuous Integration
 
