@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **templates:** Reject incompatible template languages before execution (#320)
 - **registry:** Include config path in registry parse errors (#322)
 - **cmd:** Fail registry-backed runs on corrupt config (#323)
+- **transaction:** Implement process start tokens on macOS and Windows (#324)
 
 ### Continuous Integration
 
