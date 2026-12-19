@@ -34,10 +34,11 @@ func issue138RunCLISplit(t *testing.T, args ...string) (stdout, stderr string, e
 	return out.String(), errOut.String(), err
 }
 
-// TestIssue138Revision_MalformedConfigWarnsAndFallsBack covers the untested
-// fail-closed CLI seam: a malformed registries.json must warn on stderr, disable
-// the registry tier, render the built-in template, and still exit 0.
-func TestIssue138Revision_MalformedConfigWarnsAndFallsBack(t *testing.T) {
+// TestIssue257MalformedConfigFailsAndOptOutFallsBack is the CLI regression for
+// #257: a malformed registries.json must make a registry-capable run exit
+// non-zero naming the file and the explicit opt-out, while the opt-out warns
+// that overrides are disabled and renders the built-in template.
+func TestIssue257MalformedConfigFailsAndOptOutFallsBack(t *testing.T) { //nolint:cyclop // end-to-end contract across failure, list, and opt-out
 	home := isolateUserDirs(t)
 	work := filepath.Join(home, "work")
 	if err := os.MkdirAll(work, 0o750); err != nil {
@@ -57,18 +58,42 @@ func TestIssue138Revision_MalformedConfigWarnsAndFallsBack(t *testing.T) {
 		t.Fatalf("writing malformed config: %v", err)
 	}
 
-	stdout, stderr, err := issue138RunCLISplit(t, "new", "issue138-malformed", "--with", "editorconfig")
-	if err != nil {
-		t.Fatalf("new with malformed registry config failed (want exit 0): %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	const project = "issue257-malformed"
+	stdout, stderr, err := issue138RunCLISplit(t, "new", project, "--with", "editorconfig")
+	if err == nil {
+		t.Fatalf("new with malformed registry config succeeded (want non-zero):\nstdout:\n%s\nstderr:\n%s", stdout, stderr)
 	}
-	if !strings.Contains(stderr, "registry configuration unavailable") {
-		t.Errorf("stderr does not warn that the registry config is unavailable:\n%s", stderr)
+	for _, want := range []string{configPath, "--ignore-registry-config", "registry template overrides disabled"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("failure stderr does not contain %q:\n%s", want, stderr)
+		}
 	}
-	if !strings.Contains(stderr, "registry template overrides disabled") {
-		t.Errorf("stderr does not say registry overrides are disabled:\n%s", stderr)
+	if _, statErr := os.Stat(filepath.Join(work, project)); !os.IsNotExist(statErr) {
+		t.Errorf("failed new left project directory behind (stat err: %v)", statErr)
 	}
 
-	issue138AssertBuiltin(t, filepath.Join(work, "issue138-malformed"))
+	_, stderr, err = issue138RunCLISplit(t, "template", "registry", "list")
+	if err == nil {
+		t.Fatal("template registry list with malformed config succeeded, want parse error")
+	}
+	for _, want := range []string{"parsing registry config", configPath} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("registry list stderr does not contain %q:\n%s", want, stderr)
+		}
+	}
+
+	stdout, stderr, err = issue138RunCLISplit(t,
+		"new", project, "--with", "editorconfig", "--ignore-registry-config")
+	if err != nil {
+		t.Fatalf("new with --ignore-registry-config failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "registry configuration unavailable") {
+		t.Errorf("opt-out stderr does not report the malformed config:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "registry template overrides disabled") {
+		t.Errorf("opt-out stderr does not say registry overrides are disabled:\n%s", stderr)
+	}
+	issue138AssertBuiltin(t, filepath.Join(work, project))
 
 	if data, readErr := os.ReadFile(filepath.Clean(configPath)); readErr != nil {
 		t.Fatalf("malformed config disappeared: %v", readErr)

@@ -496,25 +496,72 @@ func init() {
 	rootCmd.AddCommand(templateCmd)
 }
 
-// registryPolicy returns the local template cache directory and the configured
-// registry names in insertion order. The config is re-read on each call so a
-// registry added or removed in the same process is observed immediately, and so
-// the policy follows the running process's XDG directories.
+// registryPolicy returns the local template cache directory, the configured
+// registry names in insertion order, and the trusted per-template registry
+// policies. The config is re-read on each call so a registry added or removed
+// in the same process is observed immediately, and so the policy follows the
+// running process's XDG directories.
 //
-// A config read error (malformed or unreadable registries.json) is warned to
-// stderr and yields an empty policy: the registry tier is disabled and
-// templates fall back to --template-dir or the embedded defaults. A missing
-// config file is not an error; it simply means no registries are configured.
-func registryPolicy() (cacheDir string, registries []string, policies []templateregistry.RegistryPolicy) {
+// A config read error (malformed or unreadable registries.json) fails the run
+// when a selected language pack or tooling template could resolve files from a
+// registry, so an upgrade cannot silently render embedded templates instead of
+// configured overrides. With --ignore-registry-config, or when the selection
+// has no template files that a registry can override, the error warns to stderr
+// and disables the registry tier instead. A missing config file is not an
+// error; it simply means no registries are configured.
+func registryPolicy(langName string, withTemplates []string) (
+	cacheDir string, registries []string, policies []templateregistry.RegistryPolicy, err error,
+) {
 	m, err := templateregistry.NewManager()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "⚠️  registry configuration unavailable: %v; registry template overrides disabled\n", err)
-		return "", nil, nil
+		if ignoreRegistryConfig {
+			fmt.Fprintf(os.Stderr,
+				"⚠️  registry configuration unavailable: %v; --ignore-registry-config set; registry template overrides disabled\n", err)
+			return "", nil, nil, nil
+		}
+		if !selectionCouldUseRegistry(langName, withTemplates) {
+			fmt.Fprintf(os.Stderr,
+				"⚠️  registry configuration unavailable: %v; registry template overrides disabled (selected templates do not use registry overrides)\n", err)
+			return "", nil, nil, nil
+		}
+		return "", nil, nil, fmt.Errorf(
+			"registry configuration unavailable: %w; registry template overrides disabled; pass --ignore-registry-config to continue without registry overrides",
+			err,
+		)
+	}
+	if ignoreRegistryConfig {
+		fmt.Fprintln(os.Stderr, "⚠️  --ignore-registry-config set; registry template overrides disabled")
+		return "", nil, nil, nil
 	}
 	list := m.List()
 	names := make([]string, 0, len(list))
 	for _, r := range list {
 		names = append(names, r.Name)
 	}
-	return m.CacheDir(), names, templateregistry.PoliciesFromRegistries(list)
+	return m.CacheDir(), names, templateregistry.PoliciesFromRegistries(list), nil
+}
+
+// selectionCouldUseRegistry reports whether any selected language pack or
+// tooling template can resolve files through the registry tier. Handlers that
+// scaffold without overridable template files cannot be registry-backed; a new
+// handler defaults to true so a corrupt config fails closed until it is checked.
+func selectionCouldUseRegistry(langName string, withTemplates []string) bool {
+	if langName != "" {
+		if _, err := lang.GetHandler(langName); err == nil {
+			switch langName {
+			case "svelte", "spring":
+			default:
+				return true
+			}
+		}
+	}
+	for _, name := range withTemplates {
+		if _, err := templates.GetHandler(name); err != nil {
+			continue
+		}
+		if name != "git" {
+			return true
+		}
+	}
+	return false
 }
