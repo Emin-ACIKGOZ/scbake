@@ -117,6 +117,30 @@ func TestReleaseWorkflowGatesOnExactSHACI(t *testing.T) {
 	}
 }
 
+// TestReleaseWorkflowConfiguresGitIdentity guards against a prepared-release
+// run skipping "Prepare changelog commit" and then failing to create the
+// annotated tag because no committer identity is configured. actions/checkout
+// docs configure the GitHub Actions bot identity explicitly before git commit;
+// annotated tags require the same user.name/user.email identity.
+func TestReleaseWorkflowConfiguresGitIdentity(t *testing.T) {
+	path, lines := readReleaseWorkflow(t)
+
+	identity := releaseStepRun(t, path, lines, "Configure git identity")
+	requireContains(t, path+" git identity", identity,
+		`git config user.name "github-actions[bot]"`,
+		`git config user.email "41898282+github-actions[bot]@users.noreply.github.com"`,
+	)
+	if hasKey(releaseStepBlock(t, path, lines, "Configure git identity"), "if") {
+		t.Errorf("%s: git identity must be configured unconditionally so prepared-release runs can tag", path)
+	}
+	assertStepOrder(t, path, lines,
+		"Checkout",
+		"Configure git identity",
+		"Prepare changelog commit",
+		"Tag release commit",
+	)
+}
+
 // TestReleaseWorkflowRunsBinaryGovulncheck is a regression guard for issue
 // #248: source-only govulncheck is not enough; the built release binaries must
 // be scanned in binary mode for at least linux/amd64 and windows/amd64.
