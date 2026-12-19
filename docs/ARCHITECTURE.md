@@ -352,12 +352,17 @@ scbake_version = "v0.3.0"
 | Key | Meaning |
 |-----|---------|
 | `scbake_version` | Manifest **schema** version, not the CLI release version. Written from `manifest.DefaultSbakeVersion` (`internal/manifest/io.go`). |
-| `[[projects]]` | One table per applied language pack. `path` is relative to the manifest root (`"."` for the root project). |
-| `[[templates]]` | One table per applied tooling template, recording its `name` and the `path` it was applied to. Like `[[projects]].path`, `path` is relative to the manifest root (`"."` for an apply at the root). |
+| `[[projects]]` | One table per applied language pack. `path` is relative to the manifest root (`"."` for the root project). Optional `source` records language-pack template resolution provenance. |
+| `[[templates]]` | One table per applied tooling template, recording its `name`, the `path` it was applied to, and an optional `source` provenance string. A source descriptor is `builtin@<version>`, `override:<hash>`, or `registry:<name>@<version>[#<cache-identity>]`; contributing descriptors are joined with sorted `;` separators and registry names/versions are percent-encoded when needed (see `internal/provenance`). Validation requires the canonical sorted, deduplicated, percent-encoded form and rejects non-canonical composites. Names recorded in provenance must also reject terminal control and format characters. Like `[[projects]].path`, `path` is relative to the manifest root (`"."` for an apply at the root). |
 | `[metadata]` | Inputs declared by template schemas (including defaults), values passed with `--set`, and `--license`/`--copyright-holder`. Omitted when empty. |
 | `[managed_files]` | SHA-256 of every template-rendered file scbake manages, EOL-insensitive for NUL-free content, keyed by path relative to the manifest root. Drives `update` and `drift`. Omitted when empty. |
 | `[accepted_files]` | Optional map of root-relative managed key to the SHA-256 of working-tree bytes the user accepted with `scbake accept`. Drift compares the working tree against this hash; `managed_files` and the committed base stay pristine. Omitted when empty. |
 | `unmanaged_files` | Optional sorted, deduplicated list of root-relative paths detached with `scbake unmanage`. `update`/`drift --repair` filter their managed writers at plan time, and `apply` skips them unless `--force` re-manages the path. Omitted when empty. |
+
+The optional `[[projects]].source` and `[[templates]].source` fields are
+additive and do not change `scbake_version`. Legacy manifests without them load
+unchanged; malformed sources fail closed on load and save. Recording and
+update enforcement are added by later layers.
 
 `[[projects]].path` and `[[templates]].path` name the same directory as the
 matching `[managed_files]` key prefix: keys are root-relative, so a `"."` entry
