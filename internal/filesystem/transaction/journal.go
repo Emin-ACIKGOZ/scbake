@@ -390,9 +390,9 @@ func sweepTransactionEntry(tmpDir string, entry os.DirEntry, cutoff time.Time) {
 // owner identity (PID plus start token where available) is still alive belong
 // to a live save and are never removed; a live transaction's save writes its
 // temp inside the transaction directory, which this sweep never touches.
-// Platforms without a start token (Darwin, BSD, Windows) fall back to PID-only
-// liveness, matching journal recovery, so a recycled PID can retain an orphan
-// until that process exits.
+// Other Unix platforms without a start token (such as BSD) fall back to
+// PID-only liveness, matching journal recovery, so a live PID without a token
+// can retain an orphan until that process exits.
 func sweepOrphanManifestTemps(ctx context.Context, rootPath string) error {
 	entries, err := readProjectRootEntries(ctx, rootPath)
 	if err != nil {
