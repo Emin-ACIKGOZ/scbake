@@ -440,7 +440,7 @@ func (m *Manager) load() error {
 	}
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return fmt.Errorf("parsing registry config: %w", util.SanitizeError(err))
+		return fmt.Errorf("parsing registry config %s: %w", util.Sanitize(m.configPath), util.SanitizeError(err))
 	}
 	for _, r := range cfg.Registries {
 		if err := validatePins(r.Pins); err != nil {
