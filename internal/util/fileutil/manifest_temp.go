@@ -32,9 +32,9 @@ func IsManifestTempName(name string) bool {
 }
 
 // ManifestTempOwner returns the owner PID and process start token encoded in a
-// manifest temp name. ownerStart is empty on platforms without a start token
-// (Darwin, BSD, and Windows), where cleanup falls back to PID-only liveness and
-// may retain an orphan until a recycled PID exits. ok is false for legacy or
+// manifest temp name. ownerStart is empty on Unix platforms without a start
+// token (such as BSD), where cleanup falls back to PID-only liveness and may
+// retain an orphan while the PID is live. ok is false for legacy or
 // unverifiable names that carry no start-token owner information.
 func ManifestTempOwner(name string) (pid int, ownerStart string, ok bool) {
 	if !IsManifestTempName(name) {

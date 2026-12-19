@@ -582,9 +582,12 @@ as a whole after a successful recovery, matching the command's handled-error
 cleanup. Recovering a dead transaction also removes stale `scbake.toml.*.tmp`
 files left in the project root by a crashed manifest save; temps belonging to a
 live save are kept, and recovery stays read-only when no transaction exists.
-Owner liveness uses process start tokens on Linux; on Darwin, BSD, and Windows
-it is PID-only, so a recycled PID can delay cleanup of an orphaned temp (or
-journal recovery) until that process exits.
+Owner liveness compares process start tokens on Linux (`/proc`), macOS
+(libSystem `sysctl`), and Windows (`GetProcessTimes`); other Unix platforms
+without a token (such as BSD) fall back to PID-only liveness, so a recycled PID
+can delay cleanup of an orphaned temp (or journal recovery) until that process
+exits. The macOS and Windows paths are implemented and covered by platform
+tests in the suite, with runtime verification on those hosts pending CI.
 
 
 ### Concurrent Runs and Exit 75
