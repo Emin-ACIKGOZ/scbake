@@ -35,7 +35,9 @@ func resetFlags() {
 	driftRepairFlag = false
 	driftRequireBaseFlag = false
 	driftStrategyFlag = types.ConflictMerge
+	driftResetTemplateSourceFlag = false
 	updateConflictStrategyFlag = types.ConflictMerge
+	updateResetTemplateSourceFlag = false
 	conflictStrategyFlag = types.ConflictFail
 	newConflictStrategyFlag = types.ConflictFail
 	pullRegistryName = ""

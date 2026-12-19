@@ -26,9 +26,10 @@ import (
 var errDriftDetected = errors.New("drift detected")
 
 var (
-	driftRepairFlag      bool
-	driftStrategyFlag    string
-	driftRequireBaseFlag bool
+	driftRepairFlag              bool
+	driftStrategyFlag            string
+	driftRequireBaseFlag         bool
+	driftResetTemplateSourceFlag bool
 )
 
 var driftCmd = &cobra.Command{
@@ -45,12 +46,19 @@ a clean result.
 
 With --repair, the recorded templates are re-applied through the same
 reconciliation used by 'update', restoring generated content while preserving
-local edits according to --conflict-strategy. Because 'merge' preserves local
-edits it does not clear drift; use 'overwrite' to force restoration. On a clean
-tree, 'overwrite' also re-records a missing base; 'merge' does not backfill it.`,
+local edits according to --conflict-strategy. Repair also enforces update's
+template provenance guard: a resolution that differs from the recorded source
+is refused unless --reset-template-source is passed or the original
+--template-dir or registry configuration is supplied. Because 'merge' preserves
+local edits it does not clear drift; use 'overwrite' to force restoration. On a
+clean tree, 'overwrite' also re-records a missing base; 'merge' does not
+backfill it.`,
 	Args:         cobra.MaximumNArgs(1),
 	SilenceUsage: true,
 	PreRunE: func(*cobra.Command, []string) error {
+		if driftResetTemplateSourceFlag && !driftRepairFlag {
+			return errors.New("--reset-template-source requires --repair")
+		}
 		return types.ValidateConflictStrategy(driftStrategyFlag)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -275,6 +283,7 @@ func repairDrift(ctx context.Context, absPath, manifestPathArg string) error {
 		DryRun:              dryRun,
 		Force:               force,
 		ConflictStrategy:    driftStrategyFlag,
+		ResetTemplateSource: driftResetTemplateSourceFlag,
 		TemplateDir:         resolvedTemplateDir,
 		RegistryCacheDir:    cacheDir,
 		RegistryNames:       registryNames,
@@ -429,5 +438,11 @@ func init() {
 		"conflict-strategy",
 		types.ConflictMerge,
 		"Repair conflict strategy: merge, fail, overwrite, artifact, keep-local",
+	)
+	driftCmd.Flags().BoolVar(
+		&driftResetTemplateSourceFlag,
+		"reset-template-source",
+		false,
+		"With --repair, accept a template source that differs from the recorded provenance",
 	)
 }

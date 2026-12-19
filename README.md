@@ -74,10 +74,10 @@ graph LR
   and community documents.
 
 - **Custom Template Overrides (BYOT)**  
-  Override any embedded `.tpl` file with your own version by passing `--template-dir` or setting the `SCBAKE_TEMPLATE_DIR` environment variable. Files in the override directory shadow the compiled-in defaults, enabling team-specific customizations without recompiling. The override directory is resolved and must exist before `new`, `apply`, `update`, or `drift --repair` starts, so a stale `SCBAKE_TEMPLATE_DIR` fails those commands instead of silently falling back to the built-in templates. Manifest entries record the source that resolved each template, including a canonical override identity: the override path relative to the manifest root when both share a volume (symlinks resolved), with an absolute-path fallback across volumes. Path casing is preserved, so case-only differences are distinct identities; clones and hosts with the same relative layout share one identity.
+  Override any embedded `.tpl` file with your own version by passing `--template-dir` or setting the `SCBAKE_TEMPLATE_DIR` environment variable. Files in the override directory shadow the compiled-in defaults, enabling team-specific customizations without recompiling. The override directory is resolved and must exist before `new`, `apply`, `update`, or `drift --repair` starts, so a stale `SCBAKE_TEMPLATE_DIR` fails those commands instead of silently falling back to the built-in templates. Manifest entries pin that override's source hash so a later update without the same `--template-dir` refuses instead of reverting to a built-in template. The hash uses the canonical override path relative to the manifest root when both share a volume (falling back to the canonical absolute path across volumes), so clones and hosts with the same layout share one identity; path casing is preserved.
 
 - **Private Template Registries**  
-  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names. Recorded registry provenance pins the supplying name, configured version (empty for an unversioned registry), and SHA-256 identity over the verified cache tree hash and download source key; a literal configured version named `latest` stays distinct from an unversioned registry.
+  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names. Registry provenance records the supplying registry name, configured version (empty for an unversioned registry), and a verified cache identity over the tree hash and download source key. An update refuses when a re-pull or reconfiguration changes the version, name, content, or source URL unless it is explicitly reset; a literal configured version named `latest` remains distinct from an unversioned registry.
 
 - **Template Schema & Input Validation**  
   Every template can declare its expected inputs in a `schema.json` embedded alongside its templates. Before a single task executes, scbake validates the manifest metadata and `--set` flags against all selected templates' schemas, catching missing required variables early.
@@ -219,7 +219,7 @@ network access is needed. An unknown license ID is the fail-closed case, and
 `apply --with compliance` (or delete LICENSE before `update`).
 
 ```bash
-scbake update [--template-dir <dir>] [--conflict-strategy <strategy>] [<path>]
+scbake update [--template-dir <dir>] [--conflict-strategy <strategy>] [--reset-template-source] [<path>]
 ```
 
 | Argument | Description      | Default |
@@ -237,14 +237,30 @@ run repeatedly:
   artifact instead of being applied.
 - **Policy.** `--conflict-strategy` accepts `merge` (default), `fail`,
   `overwrite`, `artifact`, and `keep-local`.
-- **Recorded provenance.** Selected `[[templates]]` and language-pack
-  `[[projects]]` entries record the source that resolved their embedded `.tpl`
-  files: `builtin@<version>`, `override:<hash>`, or
-  `registry:<name>@<version>#<cache-identity>`, with mixed contributing tiers
-  stored as a sorted `;`-separated composite. Language packs and handlers with
-  no overridable template files omit `source`. Legacy entries without source
-  are backfilled on the next mutating run, and an intentionally empty planned
-  source clears stale recorded provenance.
+- **Provenance guard.** Entries for tooling templates and language packs with
+  overridable template files record a `source`:
+  `builtin@<version>`, `override:<hash>`, or
+  `registry:<name>@<version>#<cache-identity>`. Language packs with no
+  overridable files (for example Svelte and Spring) omit `source`, and legacy
+  entries without one remain valid. Multiple contributing tiers for one entry
+  (for example an override file plus a registry-supplied sibling file) are
+  recorded as a sorted `;`-separated composite, so no lower tier can switch
+  silently behind an unchanged override. Registry names/versions outside the
+  safe token set are percent-encoded; registry names and versions accepted by
+  `template registry add`/`pull` therefore round-trip through the manifest.
+  Before planning, `update` resolves each selected language pack and template
+  through the current override/registry/builtin chain and refuses when that
+  source differs from the recorded one. This prevents an override from silently
+  reverting to built-in, a registry version/name/content/URL change from
+  switching template files, or a mixed-tier lower source from changing unnoticed.
+  Supply the original `--template-dir` or registry configuration to match the
+  source (edits inside that same override directory still apply normally), or
+  pass `--reset-template-source` to accept and re-record the new source. A
+  legacy entry with no recorded `source` is allowed and backfilled on the next
+  mutating run. `drift --repair` shares the same guard and reset flag. The
+  override hash is relative to the manifest root when possible for portability,
+  with case-sensitive path comparison and an absolute-path fallback across
+  volumes.
 
 **Exit contract:**
 
@@ -271,11 +287,11 @@ scbake update
 scbake drift   # the authoritative clean/dirty gate
 ```
 
-`scbake.toml` may also record additive fields. Selected `[[templates]]` and
-`[[projects]]` entries store `source` provenance; `[accepted_files]` stores a
-user-accepted working-tree baseline per managed key, while `[managed_files]`
-keeps the pristine template hash; `unmanaged_files` lists paths detached from
-scbake. `update` and `drift --repair` never re-manage a detached path, and an
+`scbake.toml` may also record additive fields. Each `[[templates]]` entry and
+language-pack `[[projects]]` entry stores its `source` provenance;
+`[accepted_files]` stores a user-accepted working-tree baseline per managed key,
+while `[managed_files]` keeps the pristine template hash; `unmanaged_files`
+lists paths detached from scbake. `update` and `drift --repair` never re-manage a detached path, and an
 accepted file is a no-op only while both its working bytes and the template
 render are unchanged; an `update --force` or `--conflict-strategy overwrite`
 still rewrites it and clears the acceptance. Use the `accept` and `unmanage`
@@ -366,7 +382,7 @@ Reports whether the files scbake generated still match the hashes recorded in
 is found, so it can gate a CI pipeline.
 
 ```bash
-scbake drift [--repair] [--require-base] [--conflict-strategy <strategy>] [<path>]
+scbake drift [--repair] [--require-base] [--conflict-strategy <strategy>] [--reset-template-source] [<path>]
 ```
 
 | Argument | Description      | Default |
@@ -395,9 +411,12 @@ scbake drift [--repair] [--require-base] [--conflict-strategy <strategy>] [<path
 - **Repair** (`--repair`) reuses the same reconciliation as `update`, so local
   edits are preserved according to `--conflict-strategy` (`merge` by default).
   Because `merge` preserves local edits, it does not clear drift; use
-  `--conflict-strategy overwrite` to force generated content back. Under
-  `overwrite`, a clean tree also re-records a missing base for non-LICENSE
-  managed files; a clean LICENSE is backfilled on any strategy. Repairing a
+  `--conflict-strategy overwrite` to force generated content back. Repair also
+  enforces the `update` language-pack and template provenance guard; supply
+  the original `--template-dir`/registry configuration or pass
+  `--reset-template-source` (requires `--repair`) to accept a changed source. Under `overwrite`, a clean
+  tree also re-records a missing base for non-LICENSE managed files; a clean
+  LICENSE is backfilled on any strategy. Repairing a
   missing or modified compliance LICENSE renders the text from the embedded SPDX
   snapshot, so that case needs no network access; a clean LICENSE is backfilled
   from its recorded bytes without re-rendering. An unknown license ID is the
@@ -528,12 +547,14 @@ scbake unmanage main.go
 scbake unmanage --dry-run main.go
 ```
 
-> **Downgrade warning.** `[accepted_files]` and `unmanaged_files` are additive
-> and do not change the schema version. An older scbake binary ignores unknown
-> fields and may drop them on save. It will report accepted edits as drift,
-> recreate and re-record a missing detached path, and write an existing detached
-> file to a `.scbake-new` artifact instead of re-managing it. Commit before
-> running an older binary on a project that uses these fields.
+> **Downgrade warning.** `source`, `[accepted_files]`, and `unmanaged_files` are
+> additive and do not change the schema version. An older scbake binary ignores
+> unknown fields and may drop them on save. It will report accepted edits as
+> drift, recreate and re-record a missing detached path, write an existing
+> detached file to a `.scbake-new` artifact instead of re-managing it, and lose
+> the recorded template and language-pack sources so a later update can resolve
+> a different template. Commit before running an older binary on a project that
+> uses these fields.
 
 
 ### `recover`: Roll Back an Interrupted Transaction
