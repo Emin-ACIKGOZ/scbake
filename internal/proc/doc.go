@@ -6,5 +6,6 @@
 //
 // Process start tokens are available from /proc on Linux, the kinfo_proc
 // libSystem sysctl on Darwin, and process creation times on Windows. Other Unix
-// platforms without a token fall back to a PID-only check.
+// platforms without a token fall back to a PID-only check, where a live but
+// unverifiable PID is treated as unknown rather than dead.
 package proc

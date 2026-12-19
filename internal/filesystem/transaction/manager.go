@@ -102,17 +102,21 @@ func NewWithOptions(rootPath string, opts Options) (*Manager, error) {
 	}
 
 	// Reclaim committed or legacy residue, then refuse to start a new
-	// transaction while an interrupted one still needs recovery. A failure here
-	// must prevent new mutations: recovering the previous run is a precondition.
+	// transaction while an interrupted one still needs recovery or its owner
+	// may still be running. A failure here must prevent new mutations:
+	// recovering the previous run is a precondition.
 	sweepStaleTransactions(absRoot)
 	pending, err := ListPending(absRoot)
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect transaction state: %w", err)
 	}
 	for _, tx := range pending {
-		if tx.Alive {
-			continue
+		if err := tx.LivenessError(); err != nil {
+			return nil, err
 		}
+	}
+	if len(pending) > 0 {
+		tx := pending[0]
 		return nil, &IncompleteTransactionError{Dir: tx.Dir, PID: tx.PID}
 	}
 

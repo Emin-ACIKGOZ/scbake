@@ -160,12 +160,14 @@ transaction directory, and recovery sweeps dead root manifest temps only while
 recovering an actual dead uncommitted transaction; a temp owned by a live save
 is never removed. Owner liveness compares process start tokens on Linux
 (`/proc`), macOS (libSystem `sysctl`), and Windows (`GetProcessTimes`), and
-falls back to PID-only on other Unix platforms without a token (such as BSD),
-where a recycled PID can delay cleanup of journal or manifest-temp residue
-until that process exits. The macOS and Windows paths are implemented and
-covered by platform tests in the suite, with runtime verification on those
-hosts pending CI. This protects against process crashes; it is not a power-loss
-durability guarantee.
+falls back to PID-only on other Unix platforms without a token (such as BSD).
+The macOS and Windows paths are implemented and covered by platform tests in
+the suite, with runtime verification on those hosts pending CI. A live PID with
+a matching token is verified and refused by recovery even under `--force` or
+`--discard`; a live PID with a missing, malformed, or unreadable token is
+unverified, so recovery refuses it by default and requires an explicit
+`recover --force` or `recover --discard` override. This protects against process
+crashes; it is not a power-loss durability guarantee.
 External commands are tracked only when their outputs are predicted.
 
 Rollback covers declared project files and declared manifests, not tool-managed
