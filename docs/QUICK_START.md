@@ -138,9 +138,10 @@ can commit into that repository.
 `scbake list templates` also shows each template's description, supported
 languages, required binaries/flags, and `--set` keys. A language-specific
 template selected for a different project language fails before any task runs;
-add `--force` to print a warning and apply it anyway. Templates without
-compatibility metadata (including custom handlers) are treated as compatible
-with every language.
+add `--force` to print a warning and apply it anyway. Templates that declare
+neither supported-language metadata nor a compatibility predicate (including
+simple custom handlers) are treated as compatible with every language; a
+handler's compatibility predicate takes precedence over its metadata.
 
 ## Dry-Run (Preview Without Changes)
 

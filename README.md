@@ -189,7 +189,7 @@ scbake new my-backend --lang go --with makefile,ci_github
 
 Applies new language packs or tooling templates to an existing path. Because `scbake` uses its own transaction logic, it does **not** require a clean Git tree to start; rollback and opaque-command caveats still apply. `apply`, `update`, and `drift --repair` require an existing project root and fail instead of creating a missing target directory; use `new` to bootstrap a new project.
 
-Before any task runs, `apply` checks language-specific tooling templates against the target project's known languages: an explicit `--lang`, manifest projects at or below the target path, or the deepest enclosing manifest project when a nested target has no project of its own (including a root project at `.`). An incompatible selection fails before commands such as `npm install` run. Pass `--force` to print a warning and continue anyway. Templates without language restrictions or compatibility metadata, custom handlers, and targets with no known language are treated as compatible; a monorepo root with mixed languages allows a template when at least one target language is supported. `update` reconciles recorded templates without re-running this compatibility preflight, so a template applied with `--force` remains updatable.
+Before any task runs, `apply` checks language-specific tooling templates against the target project's known languages: an explicit `--lang`, manifest projects at or below the target path, or the deepest enclosing manifest project when a nested target has no project of its own (including a root project at `.`). An incompatible selection fails before commands such as `npm install` run. Pass `--force` to print a warning and continue anyway. Templates without language restrictions, handlers that declare neither supported-language metadata nor a compatibility predicate, and targets with no known language are treated as compatible; a monorepo root with mixed languages allows a template when at least one target language is supported. A handler's compatibility predicate takes precedence over its metadata. `update` reconciles recorded templates without re-running this compatibility preflight, so a template applied with `--force` remains updatable.
 
 ```bash
 scbake apply [--lang <lang>] [--with <template...>] [--template-dir <dir>] [--conflict-strategy <strategy>] [<path>]
@@ -808,8 +808,9 @@ Discovery is bounded by the nearest Git root: a manifest at or below that root w
 description, supported languages, required binaries and flags, and `--set`
 keys. Language-specific templates are rejected before execution when the target
 project uses a different language, unless `--force` is given (which warns and
-continues). Handlers or templates without language metadata are treated as
-compatible with every language.
+continues). Handlers that declare neither supported-language metadata nor a
+compatibility predicate are treated as compatible with every language; a
+`CompatibilityProvider` predicate takes precedence over metadata.
 
 The `compliance` template resolves `--license` from an SPDX License List
 snapshot embedded in the binary, so license generation works offline. See

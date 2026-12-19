@@ -137,13 +137,14 @@ executing any task; when a nested target has no matching project, the deepest
 enclosing manifest project (including a root project at `.`) supplies its
 language. A template is rejected only when the target has known languages and
 none of them are supported; `--force` prints a warning and continues. Handlers
-that implement neither interface, metadata with no `SupportedLanguages`,
-targets with no known project language, and custom or third-party templates
-with unknown compatibility are treated as compatible with every language. If a
-handler implements only `MetadataProvider`, compatibility is derived from
-`SupportedLanguages`; a `CompatibilityProvider` can override that decision
-explicitly. `update` only reconciles recorded templates and skips this
-preflight, so a template applied with `--force` remains updatable.
+that implement neither interface, metadata with no `SupportedLanguages` and no
+restricting predicate, targets with no known project language, and custom or
+third-party templates with unknown compatibility are treated as compatible with
+every language. If a handler implements only `MetadataProvider`, compatibility
+is derived from `SupportedLanguages`; a `CompatibilityProvider` predicate takes
+precedence over that metadata when the two disagree. `update` only reconciles
+recorded templates and skips this preflight, so a template applied with
+`--force` remains updatable.
 
 ### Step 4: Register Your Handler
 

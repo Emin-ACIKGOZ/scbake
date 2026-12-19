@@ -71,10 +71,10 @@ selected `--lang` and manifest projects at or below the target before planning
 or creating transaction state; when no project matches at or below a nested
 target, the deepest enclosing project (including a root project at `.`) supplies
 its language. An incompatible selection fails unless `--force` is set, which
-warns on stderr and continues. Unknown compatibility (neither interface, empty
-`SupportedLanguages`, or a target with no known language) is allowed. `update`
-only reconciles recorded templates and skips this preflight so a previously
-forced template remains updatable.
+warns on stderr and continues. Unknown compatibility (no metadata or predicate,
+empty `SupportedLanguages` without a restricting predicate, or a target with no
+known language) is allowed. `update` only reconciles recorded templates and
+skips this preflight so a previously forced template remains updatable.
 
 **Responsibility**: Given a project path, return a list of tasks to execute.
 
