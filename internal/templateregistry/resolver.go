@@ -50,28 +50,36 @@ import (
 // file could otherwise be planted locally and rendered, defeating the manifest
 // check.
 func ResolveCacheEntry(cacheDir, templateName, tplPath string, registries []string) (cachePath, registryName string) {
+	cachePath, registryName, _, _ = ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath, registries)
+	return cachePath, registryName
+}
+
+// ResolveCacheEntryWithProvenance is ResolveCacheEntry with the version and
+// verified cache identity from the cache manifest. The identity covers both the
+// verified tree hash and the download source key.
+func ResolveCacheEntryWithProvenance(cacheDir, templateName, tplPath string, registries []string) (cachePath, registryName, version, identity string) {
 	if cacheDir == "" || ValidateName(templateName) != nil {
-		return "", ""
+		return "", "", "", ""
 	}
 
 	order, ok := allowedRegistryOrder(registries)
 	if !ok {
-		return "", ""
+		return "", "", "", ""
 	}
 
 	dirs, err := eligibleRegistryDirs(cacheDir, order)
 	if err != nil {
-		return "", ""
+		return "", "", "", ""
 	}
 
 	cleanPath := filepath.Clean(tplPath)
 	for _, registryDir := range dirs {
-		if found := resolveInRegistry(cacheDir, registryDir, templateName, cleanPath); found != "" {
-			return found, registryDir
+		if found, ver, id := resolveInRegistry(cacheDir, registryDir, templateName, cleanPath); found != "" {
+			return found, registryDir, ver, id
 		}
 	}
 
-	return "", ""
+	return "", "", "", ""
 }
 
 // allowedRegistryOrder maps each valid configured registry name to its position
@@ -129,9 +137,9 @@ func registryEligible(name string, order map[string]int) bool {
 // template directory of a single cached registry, or the empty string when the
 // registry name is unsafe, the directory does not verify against its manifest,
 // or the file is absent.
-func resolveInRegistry(cacheDir, registryDir, templateName, cleanPath string) string {
+func resolveInRegistry(cacheDir, registryDir, templateName, cleanPath string) (string, string, string) {
 	if ValidateName(registryDir) != nil {
-		return ""
+		return "", "", ""
 	}
 
 	// Per-template layout: <registry>/<templateName>/<cleanPath>. The
@@ -139,9 +147,11 @@ func resolveInRegistry(cacheDir, registryDir, templateName, cleanPath string) st
 	// directories are never searched. The directory must verify against its
 	// manifest before any file is returned.
 	tplDir := filepath.Join(cacheDir, registryDir, templateName)
-	if !cacheManifestValid(tplDir) {
-		return ""
+	mf, ok := verifiedCacheManifest(tplDir)
+	if !ok {
+		return "", "", ""
 	}
+	identity := cacheProvenanceIdentity(mf)
 
 	// Try the flat layout first, then the same-name wrapper layout produced by
 	// an archive whose single top-level directory matches the template name:
@@ -157,10 +167,10 @@ func resolveInRegistry(cacheDir, registryDir, templateName, cleanPath string) st
 			continue
 		}
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+			return candidate, mf.Version, identity
 		}
 	}
-	return ""
+	return "", "", ""
 }
 
 // LookupPath returns the full path to a template file in the cache for a

@@ -75,3 +75,69 @@ func TestPullAndPlanPullRejectStoredUnsafeVersion(t *testing.T) {
 		t.Errorf("PlanPull error = %v, want invalid version error", err)
 	}
 }
+
+func TestResolveCacheEntryWithProvenanceIdentity(t *testing.T) { //nolint:cyclop // multi-step cache identity assertions
+	cacheDir := t.TempDir()
+	tplDir := filepath.Join(cacheDir, "acme", "editorconfig")
+	if err := os.MkdirAll(tplDir, 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	tplPath := filepath.Join(tplDir, ".editorconfig.tpl")
+	if err := os.WriteFile(tplPath, []byte("root = true\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	hash, err := hashTree(tplDir)
+	if err != nil {
+		t.Fatalf("hashTree: %v", err)
+	}
+	writeManifest := func(treeHash, version, source string) {
+		t.Helper()
+		if err := writeCacheManifest(tplDir+manifestSuffix, "editorconfig", treeHash, version, source); err != nil {
+			t.Fatalf("writeCacheManifest: %v", err)
+		}
+	}
+	writeManifest(hash, "v1.2.3", "source-a")
+
+	got, registry, version, identity := ResolveCacheEntryWithProvenance(
+		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	if got != tplPath || registry != "acme" || version != "v1.2.3" || len(identity) != 64 {
+		t.Fatalf("ResolveCacheEntryWithProvenance = (%q, %q, %q, %q), want path, acme, v1.2.3, 64-char identity",
+			got, registry, version, identity)
+	}
+	gotPath, gotRegistry := ResolveCacheEntry(cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	if gotPath != tplPath || gotRegistry != "acme" {
+		t.Errorf("ResolveCacheEntry = (%q, %q), want (%q, %q)", gotPath, gotRegistry, tplPath, "acme")
+	}
+
+	// The same verified tree with a different download source key changes the
+	// pinned identity.
+	writeManifest(hash, "v1.2.3", "source-b")
+	_, _, _, identityB := ResolveCacheEntryWithProvenance(
+		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	if identityB == identity || len(identityB) != 64 {
+		t.Fatalf("source-key change identity = %q, want a new 64-char identity", identityB)
+	}
+
+	// Different verified tree content changes the identity too.
+	if err := os.WriteFile(tplPath, []byte("root = true\n# changed\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile changed: %v", err)
+	}
+	changedHash, err := hashTree(tplDir)
+	if err != nil {
+		t.Fatalf("hashTree changed: %v", err)
+	}
+	writeManifest(changedHash, "v1.2.3", "source-b")
+	_, _, versionC, identityC := ResolveCacheEntryWithProvenance(
+		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	if identityC == identityB || versionC != "v1.2.3" {
+		t.Fatalf("tree change = (%q, %q), want new identity and version v1.2.3", versionC, identityC)
+	}
+
+	// An unversioned cache entry keeps an empty version plus the identity.
+	writeManifest(changedHash, "", "source-b")
+	_, _, versionU, identityU := ResolveCacheEntryWithProvenance(
+		cacheDir, "editorconfig", ".editorconfig.tpl", []string{"acme"})
+	if versionU != "" || identityU == "" {
+		t.Fatalf("unversioned = (%q, %q), want empty version with a manifest identity", versionU, identityU)
+	}
+}

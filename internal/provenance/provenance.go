@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"scbake/internal/templateregistry"
 	"scbake/internal/util"
 	"sort"
@@ -156,6 +157,44 @@ func validateRegistryName(name string) error {
 		return errors.New("name must not contain control or format characters")
 	}
 	return nil
+}
+
+// OverrideHash returns the stable SHA-256 identity of an override directory
+// using its canonical absolute path.
+func OverrideHash(dir string) (string, error) {
+	return OverrideHashForRoot("", dir)
+}
+
+// OverrideHashForRoot returns the SHA-256 identity of an override directory
+// relative to root when they share a filesystem volume, falling back to the
+// canonical absolute path for cross-volume overrides. Relative identities stay
+// stable across clones and hosts that preserve the override layout; casing is
+// preserved, so case-only path differences are distinct identities.
+func OverrideHashForRoot(root, dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("override directory is empty")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolving override directory: %w", err)
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		abs = resolved
+	}
+	abs = filepath.Clean(abs)
+	identityPath := abs
+	if root != "" {
+		if rootAbs, rootErr := filepath.Abs(root); rootErr == nil {
+			if rootResolved, resolveErr := filepath.EvalSymlinks(rootAbs); resolveErr == nil {
+				rootAbs = rootResolved
+			}
+			if rel, relErr := filepath.Rel(filepath.Clean(rootAbs), abs); relErr == nil {
+				identityPath = "rel:" + filepath.ToSlash(rel)
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(identityPath))
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // Parse decodes and validates a single non-empty template source descriptor.
