@@ -15,11 +15,18 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+
+	"scbake/internal/util/fileutil"
 )
 
 // MaxCells bounds the LCS table (base lines x changed lines) so a merge cannot
 // allocate an unbounded O(n*m) table. 4M cells is roughly 32 MiB of ints.
 const MaxCells = 4_000_000
+
+// MaxMergeLines is the documented maximum number of lines in each merge input:
+// 1,000,000 lines, inclusive. It is counted with countLines, so a missing final
+// newline still counts as a line.
+const MaxMergeLines = 1_000_000
 
 // Conflict marker labels.
 const (
@@ -38,8 +45,10 @@ const (
 	// the result, annotated with conflict markers.
 	Conflict
 
-	// NotText means at least one input is binary or too large to merge safely.
-	// Merged is nil; the caller must fall back to a policy.
+	// NotText means at least one input is binary or exceeds a documented
+	// merge cap (bytes or lines) to merge safely. Merged is nil; the caller
+	// must fall back to a policy. The direct library API conflates binary and
+	// over-cap inputs; callers with the file paths surface the too-large reason.
 	NotText
 )
 
@@ -49,6 +58,14 @@ const (
 // markers. On Clean, merged is the reconciled content. Inputs are treated as
 // byte-exact; only '\n' is used as a line boundary.
 func Merge(base, ours, theirs []byte) ([]byte, Status) {
+	return mergeWithLimits(base, ours, theirs, fileutil.MaxInputBytes, MaxMergeLines)
+}
+
+// mergeWithLimits applies the byte and line caps before any line slice is
+// allocated. Equal-side identity cases resolve first so the existing Clean
+// zero-copy identity laws hold even when an input is above a cap; inputs above
+// a cap that actually reach diff/line processing return NotText.
+func mergeWithLimits(base, ours, theirs []byte, maxBytes int64, maxLines int) ([]byte, Status) {
 	if out, ok := trivialMerge(base, ours, theirs); ok {
 		return out, Clean
 	}
@@ -56,16 +73,51 @@ func Merge(base, ours, theirs []byte) ([]byte, Status) {
 		return nil, NotText
 	}
 
-	bl, ol, tl := splitLines(base), splitLines(ours), splitLines(theirs)
-	if len(bl)*max(len(ol), len(tl)) > MaxCells {
+	if !inputsWithinLimits(base, ours, theirs, maxBytes, maxLines) {
+		return nil, NotText
+	}
+	if exceedsCellBudget(countLines(base), max(countLines(ours), countLines(theirs))) {
 		return nil, NotText
 	}
 
+	bl, ol, tl := splitLines(base), splitLines(ours), splitLines(theirs)
 	merged, conflicted := mergeRegions(bl, changedRegions(bl, ol), changedRegions(bl, tl))
 	if conflicted {
 		return merged, Conflict
 	}
 	return merged, Clean
+}
+
+// inputsWithinLimits applies the per-input byte and line caps without
+// allocating line slices.
+func inputsWithinLimits(base, ours, theirs []byte, maxBytes int64, maxLines int) bool {
+	for _, input := range [][]byte{base, ours, theirs} {
+		if int64(len(input)) > maxBytes || countLines(input) > maxLines {
+			return false
+		}
+	}
+	return true
+}
+
+// exceedsCellBudget reports whether base lines times changed lines would
+// exceed MaxCells. When baseLines is zero the per-input line cap already bounds
+// the changed lines, so no multiplication is needed. The division form cannot
+// overflow on 32-bit platforms.
+func exceedsCellBudget(baseLines, changedLines int) bool {
+	if baseLines <= 0 {
+		return false
+	}
+	return changedLines > MaxCells/baseLines
+}
+
+// countLines returns the number of tokens splitLines would produce without
+// allocating line slices or strings.
+func countLines(data []byte) int {
+	n := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
 }
 
 // trivialMerge resolves the cases where one side did not change from base, so
