@@ -110,6 +110,57 @@ func TestMerge_LargeIsNotText(t *testing.T) {
 	}
 }
 
+func TestMerge_OversizedRejectedWithoutLineAllocation(t *testing.T) {
+	// The cell budget must be checked before any per-line strings are built.
+	base := bytes.Repeat([]byte("base\n"), 3000)
+	ours := bytes.Repeat([]byte("ours\n"), 3000)
+	theirs := bytes.Repeat([]byte("theirs\n"), 3000)
+	allocs := testing.AllocsPerRun(5, func() {
+		if _, status := Merge(base, ours, theirs); status != NotText {
+			t.Fatalf("status = %v, want NotText", status)
+		}
+	})
+	if allocs > 10 {
+		t.Errorf("oversized Merge allocated %v times per call, want no per-line allocation", allocs)
+	}
+}
+
+func TestMerge_BudgetMatchesSplitLineCount(t *testing.T) {
+	// The pre-split budget check must reject exactly when the split line counts
+	// exceed MaxCells, including for empty input, a missing final newline, and
+	// CRLF line endings.
+	build := func(n int, tail string, shift int) []byte {
+		var b bytes.Buffer
+		toks := []string{"a\n", "\r\n", "\n", "b\r\n"}
+		for i := 0; i < n; i++ {
+			b.WriteString(toks[(i+shift)%len(toks)])
+		}
+		b.WriteString(tail)
+		return b.Bytes()
+	}
+	cases := []struct {
+		name               string
+		base, ours, theirs []byte
+	}{
+		{"at budget with missing final newline", build(1999, "z", 0), build(2000, "", 1), build(2000, "", 2)},
+		{"one line over budget", build(1999, "z", 0), build(2001, "", 1), build(2000, "", 2)},
+		{"at budget with CRLF lines", build(2000, "", 0), build(2000, "", 1), build(2000, "", 2)},
+		{"missing newline on ours at budget", build(2000, "", 0), build(1999, "z", 1), build(2000, "", 2)},
+		{"empty base allows any size", nil, build(5, "", 1), build(3, "", 2)},
+	}
+	lines := func(b []byte) int { return len(splitLines(b)) }
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantNotText := lines(tc.base)*max(lines(tc.ours), lines(tc.theirs)) > MaxCells
+			_, status := Merge(tc.base, tc.ours, tc.theirs)
+			if got := status == NotText; got != wantNotText {
+				t.Errorf("NotText = %v, want %v (lines base=%d ours=%d theirs=%d)",
+					got, wantNotText, lines(tc.base), lines(tc.ours), lines(tc.theirs))
+			}
+		})
+	}
+}
+
 func TestMerge_ConflictMarkersRespectMissingNewline(t *testing.T) {
 	// The final line of a side may lack a newline; the marker must still land
 	// on its own line.

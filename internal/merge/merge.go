@@ -56,16 +56,28 @@ func Merge(base, ours, theirs []byte) ([]byte, Status) {
 		return nil, NotText
 	}
 
-	bl, ol, tl := splitLines(base), splitLines(ours), splitLines(theirs)
-	if len(bl)*max(len(ol), len(tl)) > MaxCells {
+	// Check the cell budget from cheap line counts before splitting, so an
+	// oversized input is rejected without allocating a string per line.
+	if countLines(base)*max(countLines(ours), countLines(theirs)) > MaxCells {
 		return nil, NotText
 	}
 
+	bl, ol, tl := splitLines(base), splitLines(ours), splitLines(theirs)
 	merged, conflicted := mergeRegions(bl, changedRegions(bl, ol), changedRegions(bl, tl))
 	if conflicted {
 		return merged, Conflict
 	}
 	return merged, Clean
+}
+
+// countLines returns the number of tokens splitLines would produce for data,
+// without allocating.
+func countLines(data []byte) int {
+	n := bytes.Count(data, []byte{'\n'})
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
 }
 
 // trivialMerge resolves the cases where one side did not change from base, so
