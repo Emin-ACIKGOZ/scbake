@@ -68,7 +68,7 @@ func TestIssue138EdgePostSaveWarningExitsZero(t *testing.T) {
 	srv := issue138RegistryServer(t)
 	issue138MustRun(t, "template", "registry", "add", "team", srv.URL)
 	issue138MustRun(t, "template", "registry", "add", "other", "http://127.0.0.1:1")
-	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team")
+	issue138MustRun(t, "template", "pull", "editorconfig", "--registry", "team", "--sha256", issue138EditorconfigPin(t))
 
 	cacheRoot := filepath.Join(userCacheDir(t), "scbake", "templates")
 	teamCache := issue138RegistryCacheDir(t, "team")

@@ -18,14 +18,47 @@ import (
 // deterministic input, duplicate, and config-write preflight Add requires, so a
 // dry run cannot report success for an operation the real run rejects.
 func (m *Manager) ValidateAdd(name, subdirectory string) error {
+	return m.ValidateAddWithPins(name, subdirectory, nil)
+}
+
+// ValidateAddWithPins is ValidateAdd with optional initial per-template digest
+// pins, validating the same deterministic conditions as AddWithPins.
+func (m *Manager) ValidateAddWithPins(name, subdirectory string, pins map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if err := validateAddFields(name, subdirectory); err != nil {
 		return err
 	}
+	if err := validatePins(pins); err != nil {
+		return err
+	}
 	if err := m.ensureAddAvailable(name); err != nil {
 		return err
+	}
+	return m.validateConfigSave()
+}
+
+// ValidatePin reports whether Pin would succeed for registryName,
+// templateName, and digest without changing config or creating lock files. It
+// validates the same name/digest inputs, registry lookup, and config write
+// preflight as Pin, so template pin --dry-run stays side-effect free.
+func (m *Manager) ValidatePin(registryName, templateName, digest string) error {
+	if err := ValidateName(registryName); err != nil {
+		return fmt.Errorf("invalid registry name: %w", err)
+	}
+	if err := ValidateName(templateName); err != nil {
+		return fmt.Errorf("invalid template name: %w", err)
+	}
+	if err := ValidatePin(digest); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if _, ok := m.findRegistryIndex(registryName); !ok {
+		return fmt.Errorf("registry %q not found", registryName)
 	}
 	return m.validateConfigSave()
 }

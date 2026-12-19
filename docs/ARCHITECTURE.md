@@ -55,13 +55,20 @@ The three path parameters support the **template resolution chain**:
 2. `templateDir` — local override directory (`--template-dir` or `$SCBAKE_TEMPLATE_DIR`)
 3. `registryCacheDir` — pulled template cache (`~/.cache/scbake/templates/`)
 
-Tasks created at plan time use `registryCacheDir` and the configured registry allowlist later at execution time via `TaskContext` to resolve template files through the chain: **local overrides → configured registry cache → embedded defaults**.
+Tasks created at plan time use `registryCacheDir` and trusted
+`TaskContext.RegistryPolicies` (per-template SHA-256 pins plus configured source
+identity) later at execution time to resolve template files through the chain:
+**local overrides → configured registry cache → embedded defaults**.
 
 Handlers that resolve templates while building the plan (before execution time)
-may implement the optional `types.RegistryAwareHandler`
-(`GetTasksWithRegistries(..., registries []string)`); core prefers it and passes
-the configured allowlist. The base `Handler` interfaces are unchanged, and
-handlers that only create `CreateTemplateTask` need not implement it.
+should implement the optional `types.RegistryPolicyHandler`
+(`GetTasksWithRegistryPolicies(..., policies []templateregistry.RegistryPolicy)`);
+core prefers it and passes trusted pins and source identity. The legacy
+`types.RegistryAwareHandler`/`GetTasksWithRegistries(..., registries []string)`
+shape remains for compatibility but only resolves matching pins from the default
+user registry config and fails closed otherwise. The base `Handler` interfaces
+are unchanged, and handlers that only create `CreateTemplateTask` need not
+implement either optional interface.
 
 Tooling template handlers may optionally implement `templates.MetadataProvider`
 (description, supported languages, required binaries/flags, `--set` keys) for
@@ -435,7 +442,7 @@ provenance so a later update can resolve a different template.
 Template files are resolved at execution time through a 3-tier fallback chain:
 
 ```
-ReadTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, registries)
+ReadTemplateWithPolicies(efs, tplPath, overrideDir, registryCacheDir, templateName, policies)
     │
     ├── 1. overrideDir (--template-dir or $SCBAKE_TEMPLATE_DIR)
     │      First check: local filesystem overrides
@@ -448,7 +455,13 @@ ReadTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, registri
     │      Searches only registries listed in registries.json, in the
     │      order they are configured; a cache order file is ignored, and
     │      an unconfigured cache directory is never read (nil/empty
-    │      configured set disables this tier)
+    │      configured policies disable this tier)
+    │      A cached template is eligible only when the trusted per-template
+    │      SHA-256 pin from registries.json matches both the sibling manifest
+    │      hash and a freshly computed tree hash, and the manifest's name,
+    │      configured version, and download-source key match; unpinned,
+    │      forged, stale, empty, or unmanifested caches are skipped and
+    │      resolution falls through to the embedded default
     │      Found → return immediately
     │      Not found → fall through
     │
@@ -480,19 +493,34 @@ provenance control/format safety and are percent-encoded in the manifest when
 needed, so names with `@`/spaces and versions with slash/colon remain usable.
 
 **How the cache is populated:**
-1. `scbake template registry add <name> <url>` — registers a remote source
-2. `scbake template pull <name> --registry <name>` — downloads and caches the archive
-3. Archives are extracted to `<cacheDir>/<registry>/<templateName>/<files...>`
-4. On subsequent pulls, the cache is reused only when its manifest hash, version, and source URL match; a version or URL change (or a manifest without provenance) forces a re-download
-5. Token auth supported via stored config or `SCBAKE_REGISTRY_TOKEN_<NAME>` env var
+1. `scbake template registry add <name> <url> [--pin template=<sha256>]` — registers a remote source and optional trusted pins
+2. `scbake template pull <name> --registry <name> [--sha256 <digest>]` — downloads, verifies against a trusted pin, and caches the archive; first pull requires a pin from config or `--sha256`
+3. Archives are extracted into staging without execution, hashed, and verified against the trusted pin before promotion to `<cacheDir>/<registry>/<templateName>/<files...>`
+4. A mismatch is rejected before caching or manifest recording and leaves existing trusted content untouched; on first `--sha256` success the pin is persisted in `registries.json`
+5. The sibling manifest records the deterministic tree SHA-256, template name, version, and download-URL hash; resolution requires the manifest identity, fresh tree hash, and trusted config pin to match (fail closed)
+6. `scbake template pin` explicitly sets/rotates a pin; `scbake template digest` computes the tree digest for a trusted template directory
+7. Token auth supported via stored config or `SCBAKE_REGISTRY_TOKEN_<NAME>` env var
+
+**Template trust and warnings:** templates are arbitrary output by design. The
+trusted per-template SHA-256 pin lives in `registries.json` outside the cache and
+is verified on pull before caching and on every resolution; the cache-local
+manifest cannot authorize content by itself. Local `--template-dir` overrides
+are trusted local input. When a pinned registry override changes a build-file or
+build-config template (Makefile, Maven pom snippet, CI workflow, devcontainer,
+linter/build config, Cargo.toml, go.mod, MODULE.bazel, etc.) relative to the embedded default,
+resolution emits a stderr warning naming the registry, template, and output for
+apply/update/drift-repair and dry-run. The full threat model and accepted
+residual risk are in [TEMPLATE_TRUST.md](TEMPLATE_TRUST.md).
 
 **Lifecycle and membership:**
 - A cached tree is eligible only while its registry is configured. Deleting
   `registries.json` or removing (or renaming) a registry entry makes that cache
   inert rather than letting stale content shadow an embedded template; a
-  malformed or unreadable config disables the registry tier. Changing only the
-  URL, version, or token does not evict or invalidate existing cached content:
-  it keeps resolving until `template pull` refreshes it or `remove` deletes it.
+  malformed or unreadable config disables the registry tier. Changing a
+  registry's URL, version, or pin makes existing cached content inert
+  immediately because resolution verifies the configured source identity and
+  trusted pin; re-pull to refresh it. Rotating only the token does not
+  invalidate cached content.
 - `scbake template registry remove <name>` renames `<cacheDir>/<registry>` to a
   sibling `.evict-<key>-<random>` staging path inside the cache root, saves the
   config change, then deletes the staging path. The key is an implementation
@@ -524,9 +552,15 @@ needed, so names with `@`/spaces and versions with slash/colon remain usable.
     containment only.
 - `--dry-run` appends the resolved tier to each template-rendered
   (`CreateTemplateTask`) file: `[template-dir]`, `[registry: <name>]`, or
-  `[built-in]`. Normal runs and their output are unchanged. The label is resolved
-  at dry-run time with the same resolver, and the `maven_linter` snippet injected
-  into `pom.xml` is not disclosed.
+  `[built-in]`. The label is resolved at dry-run time with the same resolver.
+  Normal output is unchanged except for build-file registry override warnings,
+  which both dry runs and real runs print on stderr. The `maven_linter` snippet
+  injected into `pom.xml` has no source suffix, but its override warning is
+  emitted from the insertion task when its content differs from the embedded
+  default. `template pull --dry-run` is also read-only: it previews a planned
+  first-pin config update with a `Would pin ...` line when a cached hit or miss
+  would persist a newly supplied `--sha256` digest, without writing
+  `registries.json`.
 
 ### 4. Optimistic Locking (Fallback)
 
@@ -901,15 +935,24 @@ go vet ./...          # Vet checks
 ✅ Detects concurrent modification attempts
 ✅ Backs up files before overwrite
 ✅ Validates XML structure before insertion
+✅ Verify registry content against a trusted per-template SHA-256 pin stored in registry config before caching and on every resolution
+✅ Verify manifest template name, configuration version, download source, and freshly computed tree hash, rejecting forged cache content
+✅ Warn when a pinned registry override changes a build-file template relative to the embedded default
 
 ### What scbake doesn't do
-❌ Sandbox handlers (they run with user's permissions)
+❌ Sandbox handlers (they run with the user's UID)
 ❌ Protect against a principal that can plant both `scbake.toml` and `.git` in an ancestor directory
-❌ Verify signatures (no plugin system yet)
+❌ Authenticate or sign remote registry archives with a PKI/key-management scheme; the pin itself must be obtained through a trusted out-of-band channel
+❌ Protect a pin from an actor or process with the same user's write access to `registries.json`, the CLI environment, or the scbake binary
+❌ Validate the semantics of generated build files (templates are arbitrary output by design)
 ❌ Audit all commands (could add logging in v0.2.0)
 ❌ Prevent fork bombs (subprocess resource limits not enforced)
 
-**Trust model**: Handlers are trusted code. They run with user's UID.
+**Trust model**: Handlers are trusted code. They run with the user's UID.
+Registry content is trusted only after matching an out-of-band SHA-256 pin stored
+in `registries.json`; cache content and its sibling manifest are never trusted on
+their own. Build-file overrides from pinned registries warn but are not blocked.
+See [TEMPLATE_TRUST.md](TEMPLATE_TRUST.md) for details and residual risk.
 
 ---
 

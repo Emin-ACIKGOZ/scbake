@@ -17,6 +17,7 @@ import (
 	"scbake/internal/preflight"
 	"scbake/internal/provenance"
 	"scbake/internal/schema"
+	"scbake/internal/templateregistry"
 	"scbake/internal/types"
 	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
@@ -72,6 +73,9 @@ type RunContext struct {
 	// resolution is limited to these names; an empty set disables the registry
 	// tier (fail closed).
 	RegistryNames []string
+	// RegistryPolicies carries trusted per-template digest pins and configured
+	// registry source identity for resolution.
+	RegistryPolicies []templateregistry.RegistryPolicy
 	// ResetTemplateSource allows update (and drift --repair) to accept a
 	// template source that differs from the recorded provenance, re-recording
 	// the current resolution.
@@ -689,6 +693,7 @@ func buildTaskContext(
 		TemplateDir:      rc.TemplateDir,
 		RegistryCacheDir: rc.RegistryCacheDir,
 		RegistryNames:    rc.RegistryNames,
+		RegistryPolicies: rc.RegistryPolicies,
 		Tx:               tx,
 		PlannedWrites:    rc.DryRunWrites,
 	}
@@ -1448,6 +1453,9 @@ type langTaskProvider interface {
 // templates at plan time receive the configured registry allowlist. Handlers
 // that only build CreateTemplateTask resolve later, at execution time.
 func getTemplateTasks(h templateTaskProvider, rc RunContext) ([]types.Task, error) {
+	if rp, ok := h.(types.RegistryPolicyHandler); ok {
+		return rp.GetTasksWithRegistryPolicies(rc.TargetPath, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryPolicies)
+	}
 	if ra, ok := h.(types.RegistryAwareHandler); ok {
 		return ra.GetTasksWithRegistries(rc.TargetPath, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryNames)
 	}
@@ -1458,6 +1466,9 @@ func getTemplateTasks(h templateTaskProvider, rc RunContext) ([]types.Task, erro
 // RegistryAwareHandler interface so handlers that resolve registry-cached
 // templates at plan time receive the configured registry allowlist.
 func getLangTasks(h langTaskProvider, rc RunContext) ([]types.Task, error) {
+	if rp, ok := h.(types.RegistryPolicyHandler); ok {
+		return rp.GetTasksWithRegistryPolicies(rc.TargetPath, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryPolicies)
+	}
 	if ra, ok := h.(types.RegistryAwareHandler); ok {
 		return ra.GetTasksWithRegistries(rc.TargetPath, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryNames)
 	}
@@ -1611,8 +1622,8 @@ func templateProvenance(handler any, taskList []types.Task, tmplName string, rc 
 }
 
 func resolveTemplateProvenance(efs embed.FS, tmplName string, rc RunContext, rootPath string) (string, error) {
-	source, err := tasks.ResolveTemplateProvenance(
-		efs, tmplName, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryNames, rootPath)
+	source, err := tasks.ResolveTemplateProvenanceWithPolicies(
+		efs, tmplName, rc.TemplateDir, rc.RegistryCacheDir, rc.RegistryPolicies, rootPath)
 	if err != nil {
 		return "", fmt.Errorf("resolving provenance for template %q: %w", tmplName, err)
 	}

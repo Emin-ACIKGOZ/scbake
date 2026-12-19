@@ -110,7 +110,7 @@ func TestEdge138CrashAfterStageRestoredByAdd(t *testing.T) {
 		t.Fatalf("Add third: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other", "third"}); got != teamFile || reg != "team" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other", "third"})); got != teamFile || reg != "team" {
 		t.Errorf("crash residue was not restored: got (%q, %q), want (%q, %q)", got, reg, teamFile, "team")
 	}
 }
@@ -149,7 +149,7 @@ func TestEdge138CrashAfterStageRestoredBySetToken(t *testing.T) {
 		t.Fatalf("SetToken: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other"}); got != teamFile || reg != "team" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other"})); got != teamFile || reg != "team" {
 		t.Errorf("token-change sweep did not restore cache: got (%q, %q)", got, reg)
 	}
 	if reg := m.Get("team"); reg == nil || reg.Token != "rotated" {
@@ -171,7 +171,7 @@ func TestEdge138PostSaveResidueSweptByNextAdd(t *testing.T) {
 		t.Fatalf("Add third: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other", "third"}); got != "" || reg != "" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other", "third"})); got != "" || reg != "" {
 		t.Errorf("post-save residue was restored: got (%q, %q)", got, reg)
 	}
 }
@@ -193,7 +193,7 @@ func TestEdge138CrossIdentityResidueDeleted(t *testing.T) {
 		t.Fatalf("Add third: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other", "third"}); got != "" || reg != "" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other", "third"})); got != "" || reg != "" {
 		t.Errorf("cross-identity residue was served: got (%q, %q)", got, reg)
 	}
 }
@@ -221,7 +221,7 @@ func TestEdge138ConfiguredEvictNameSkippedAndGhostDeleted(t *testing.T) {
 	if _, err := os.Lstat(ghostDir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("ghost keyed root survived the sweep: %v", err)
 	}
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{".evict-team"}); got != liveFile || reg != ".evict-team" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{".evict-team"})); got != liveFile || reg != ".evict-team" {
 		t.Errorf("live .evict-* registry no longer resolves: got (%q, %q)", got, reg)
 	}
 }
@@ -249,7 +249,7 @@ func TestEdge138YoungStagingIsSkipped(t *testing.T) {
 		t.Fatalf("Add fourth: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other", "third", "fourth"}); got != teamFile || reg != "team" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other", "third", "fourth"})); got != teamFile || reg != "team" {
 		t.Errorf("aged residue was not restored: got (%q, %q)", got, reg)
 	}
 }
@@ -315,7 +315,7 @@ func TestEdge138SaveAndRestoreFailureRepairedBySweep(t *testing.T) {
 		t.Fatalf("Add third: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other", "third"}); got != teamFile || reg != "team" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other", "third"})); got != teamFile || reg != "team" {
 		t.Errorf("combined-failure residue was not repaired: got (%q, %q), want (%q, %q)", got, reg, teamFile, "team")
 	}
 }
@@ -414,7 +414,7 @@ func TestEdge138ReAddAfterCrashDoesNotRestoreStale(t *testing.T) {
 		t.Fatalf("re-add team: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other"}); got != "" || reg != "" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other"})); got != "" || reg != "" {
 		t.Errorf("stale cache was restored under a new source: got (%q, %q)", got, reg)
 	}
 }
@@ -436,7 +436,7 @@ func TestEdge138ReAddSameIdentityDoesNotRestoreStagedBytes(t *testing.T) {
 		t.Fatalf("re-add team: %v", err)
 	}
 	assertNoEvictionStaging(t, cacheDir)
-	if got, reg := ResolveCacheEntry(cacheDir, "go-api", "main.go.tpl", []string{"team", "other"}); got != "" || reg != "" {
+	if got, reg := ResolveCacheEntryWithPolicies(cacheDir, "go-api", "main.go.tpl", testCachePolicies(t, cacheDir, "go-api", []string{"team", "other"})); got != "" || reg != "" {
 		t.Errorf("same-identity staged bytes were resurrected by Add: got (%q, %q)", got, reg)
 	}
 }

@@ -238,12 +238,17 @@ func TestHandler_GetTasks_UsesPerTemplateRegistryCache(t *testing.T) {
 	dir := t.TempDir()
 	cacheDir := filepath.Join(dir, "cache")
 	m := templateregistry.NewManagerWithPaths(filepath.Join(dir, "registries.json"), cacheDir)
-	if err := m.PullFromURL("acme", templateName, srv.URL, ""); err != nil {
+	pin := snippetDigest(t, cachedSnippet)
+	if err := m.AddWithPins("acme", srv.URL, "", "", "", map[string]string{templateName: pin}); err != nil {
+		t.Fatalf("seeding pinned registry failed: %v", err)
+	}
+	if err := m.Pull("acme", templateName); err != nil {
 		t.Fatalf("seeding registry cache failed: %v", err)
 	}
+	policy := templateregistry.NewRegistryPolicy(*m.Get("acme"))
 
 	handler := &Handler{}
-	taskList, err := handler.GetTasksWithRegistries(".", "", cacheDir, []string{"acme"})
+	taskList, err := handler.GetTasksWithRegistryPolicies(".", "", cacheDir, []templateregistry.RegistryPolicy{policy})
 	if err != nil {
 		t.Fatalf("GetTasks failed: %v", err)
 	}

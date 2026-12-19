@@ -86,9 +86,11 @@ func TestIssue139ReviewMixedOverrideRegistryVersion(t *testing.T) {
 		"v1": {"devcontainer.json.tpl": "{\"version\":\"v1\"}\n"},
 		"v2": {"devcontainer.json.tpl": "{\"version\":\"v2\"}\n"},
 	})
+	pinV1 := templateTreeDigest(t, map[string]string{"devcontainer.json.tpl": "{\"version\":\"v1\"}\n"})
+	pinV2 := templateTreeDigest(t, map[string]string{"devcontainer.json.tpl": "{\"version\":\"v2\"}\n"})
 
 	for _, args := range [][]string{
-		{"template", "registry", "add", "team", srv.URL, "--version", "v1"},
+		{"template", "registry", "add", "team", srv.URL, "--version", "v1", "--pin", "devcontainer=" + pinV1},
 		{"template", "pull", "devcontainer", "--registry", "team"},
 		{"new", "mixed", "--with", "devcontainer", "--template-dir", override},
 	} {
@@ -112,7 +114,7 @@ func TestIssue139ReviewMixedOverrideRegistryVersion(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "team"},
-		{"template", "registry", "add", "team", srv.URL, "--version", "v2"},
+		{"template", "registry", "add", "team", srv.URL, "--version", "v2", "--pin", "devcontainer=" + pinV2},
 		{"template", "pull", "devcontainer", "--registry", "team"},
 	} {
 		if out, err := runCLI(args...); err != nil {
@@ -176,13 +178,15 @@ func TestIssue139ReviewUnversionedRegistryRepull(t *testing.T) {
 		current.Store(testutil.CreateTarGz(map[string]string{".editorconfig.tpl": content}))
 	}
 	setArchive("root = true\n# UNVERSIONED v1\n")
+	pinV1 := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# UNVERSIONED v1\n"})
+	pinV2 := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# UNVERSIONED v2\n"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(current.Load().([]byte))
 	}))
 	t.Cleanup(srv.Close)
 
 	for _, args := range [][]string{
-		{"template", "registry", "add", "team", srv.URL},
+		{"template", "registry", "add", "team", srv.URL, "--pin", "editorconfig=" + pinV1},
 		{"template", "pull", "editorconfig", "--registry", "team"},
 		{"new", "unver", "--with", "editorconfig"},
 	} {
@@ -203,7 +207,7 @@ func TestIssue139ReviewUnversionedRegistryRepull(t *testing.T) {
 	setArchive("root = true\n# UNVERSIONED v2\n")
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "team"},
-		{"template", "registry", "add", "team", srv.URL},
+		{"template", "registry", "add", "team", srv.URL, "--pin", "editorconfig=" + pinV2},
 		{"template", "pull", "editorconfig", "--registry", "team"},
 	} {
 		if out, err := runCLI(args...); err != nil {
@@ -244,9 +248,10 @@ func TestIssue139ReviewRegistryURLChange(t *testing.T) {
 		return srv
 	}
 	srvA, srvB := newServer(), newServer()
+	pin := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# URL IDENTITY\n"})
 
 	for _, args := range [][]string{
-		{"template", "registry", "add", "same", srvA.URL, "--version", "v1"},
+		{"template", "registry", "add", "same", srvA.URL, "--version", "v1", "--pin", "editorconfig=" + pin},
 		{"template", "pull", "editorconfig", "--registry", "same"},
 		{"new", "urlproj", "--with", "editorconfig"},
 	} {
@@ -262,7 +267,7 @@ func TestIssue139ReviewRegistryURLChange(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "same"},
-		{"template", "registry", "add", "same", srvB.URL, "--version", "v1"},
+		{"template", "registry", "add", "same", srvB.URL, "--version", "v1", "--pin", "editorconfig=" + pin},
 		{"template", "pull", "editorconfig", "--registry", "same"},
 	} {
 		if out, err := runCLI(args...); err != nil {
@@ -287,13 +292,15 @@ func TestIssue139ReviewRegistrySameVersionContentChange(t *testing.T) {
 		current.Store(testutil.CreateTarGz(map[string]string{".editorconfig.tpl": content}))
 	}
 	setArchive("root = true\n# SAME VERSION v1\n")
+	pinV1 := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# SAME VERSION v1\n"})
+	pinChanged := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# SAME VERSION v1-changed\n"})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(current.Load().([]byte))
 	}))
 	t.Cleanup(srv.Close)
 
 	for _, args := range [][]string{
-		{"template", "registry", "add", "same", srv.URL, "--version", "v1"},
+		{"template", "registry", "add", "same", srv.URL, "--version", "v1", "--pin", "editorconfig=" + pinV1},
 		{"template", "pull", "editorconfig", "--registry", "same"},
 		{"new", "samever", "--with", "editorconfig"},
 	} {
@@ -310,7 +317,7 @@ func TestIssue139ReviewRegistrySameVersionContentChange(t *testing.T) {
 	setArchive("root = true\n# SAME VERSION v1-changed\n")
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "same"},
-		{"template", "registry", "add", "same", srv.URL, "--version", "v1"},
+		{"template", "registry", "add", "same", srv.URL, "--version", "v1", "--pin", "editorconfig=" + pinChanged},
 		{"template", "pull", "editorconfig", "--registry", "same"},
 	} {
 		if out, err := runCLI(args...); err != nil {
@@ -329,7 +336,7 @@ func TestIssue139ReviewRegistrySameVersionContentChange(t *testing.T) {
 	t.Chdir(work)
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "same"},
-		{"template", "registry", "add", "same", srv.URL, "--version", "latest"},
+		{"template", "registry", "add", "same", srv.URL, "--version", "latest", "--pin", "editorconfig=" + pinChanged},
 		{"template", "pull", "editorconfig", "--registry", "same"},
 		{"new", "literal-latest", "--with", "editorconfig"},
 	} {
@@ -412,8 +419,10 @@ func TestIssue139ReviewLanguagePackRegistryGuard(t *testing.T) {
 		"v1": {"main.go.tpl": "package main\n// REGISTRY GO v1\n"},
 		"v2": {"main.go.tpl": "package main\n// REGISTRY GO v2\n"},
 	})
+	pinV1 := templateTreeDigest(t, map[string]string{"main.go.tpl": "package main\n// REGISTRY GO v1\n"})
+	pinV2 := templateTreeDigest(t, map[string]string{"main.go.tpl": "package main\n// REGISTRY GO v2\n"})
 	for _, args := range [][]string{
-		{"template", "registry", "add", "team", srv.URL, "--version", "v1"},
+		{"template", "registry", "add", "team", srv.URL, "--version", "v1", "--pin", "go=" + pinV1},
 		{"template", "pull", "go", "--registry", "team"},
 		{"new", "langreg", "--lang", "go"},
 	} {
@@ -432,7 +441,7 @@ func TestIssue139ReviewLanguagePackRegistryGuard(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"template", "registry", "remove", "team"},
-		{"template", "registry", "add", "team", srv.URL, "--version", "v2"},
+		{"template", "registry", "add", "team", srv.URL, "--version", "v2", "--pin", "go=" + pinV2},
 		{"template", "pull", "go", "--registry", "team"},
 	} {
 		if out, err := runCLI(args...); err != nil {
@@ -462,8 +471,9 @@ func TestIssue139ReviewRegistryExtendedNameAndVersion(t *testing.T) {
 	srv := issue139ArchiveServer(t, map[string]map[string]string{
 		"rel/1:beta": {".editorconfig.tpl": "root = true\n# EXTENDED\n"},
 	})
+	pin := templateTreeDigest(t, map[string]string{".editorconfig.tpl": "root = true\n# EXTENDED\n"})
 	for _, args := range [][]string{
-		{"template", "registry", "add", "team @ corp", srv.URL, "--version", "rel/1:beta"},
+		{"template", "registry", "add", "team @ corp", srv.URL, "--version", "rel/1:beta", "--pin", "editorconfig=" + pin},
 		{"template", "pull", "editorconfig", "--registry", "team @ corp"},
 		{"new", "weird", "--with", "editorconfig"},
 	} {

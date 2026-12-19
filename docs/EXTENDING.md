@@ -87,22 +87,37 @@ That's it. Your handler is a single Go struct that implements two methods:
 
 If your handler reads template files **while building the plan** (instead of
 creating `CreateTemplateTask`, which resolves at execution time), implement the
-optional `types.RegistryAwareHandler` interface so those lookups honor registry
-overrides; without it, core falls back to `GetTasks` and the registry tier is
-disabled for that lookup:
+optional `types.RegistryPolicyHandler` interface so those lookups honor trusted
+per-template pins and configured source identity; without a policy-aware
+handler, core falls back to `GetTasks` and the registry tier is disabled for
+that lookup:
 
 ```go
-func (h *Handler) GetTasksWithRegistries(targetPath, templateDir, registryCacheDir string, registries []string) ([]types.Task, error) {
-    // Use `registries` for every plan-time template lookup.
-    content, err := tasks.ReadTemplate(fs, "snippet.tpl", templateDir, registryCacheDir, "my_template", registries)
+func (h *Handler) GetTasksWithRegistryPolicies(
+    targetPath, templateDir, registryCacheDir string,
+    policies []templateregistry.RegistryPolicy,
+) ([]types.Task, error) {
+    content, src, err := tasks.ReadTemplateWithPoliciesOutput(
+        fs, "snippet.tpl", templateDir, registryCacheDir, "my_template",
+        "Makefile", policies)
     // ...
 }
 ```
 
-Core calls `GetTasksWithRegistries` when a handler implements it and falls back
-to `GetTasks` otherwise. Pass the allowlist through to `tasks.ReadTemplate`;
-nil or empty means the registry tier is disabled (fail closed), never "search
-every cache directory". See `pkg/templates/maven_linter` for an example.
+`tasks.ReadTemplateWithPolicies` / `ReadTemplateWithPoliciesOutput` resolve only
+against trusted policy pins and emit the standard sanitized build-file override
+warning for build-sensitive outputs, including custom handlers that use task
+types other than `CreateTemplateTask`. `ReadTemplateWithPolicies` infers the
+output path by stripping a trailing `.tpl` from the template path; if a
+template filename does not match the rendered build file (for example
+`snippet.tpl` rendered as `Makefile`), you must use
+`ReadTemplateWithPoliciesOutput` with the actual output path or the build-file
+warning cannot be classified. `ReadTemplateWithPoliciesForTask` returns
+content, source, and warning separately so a task can defer warning until
+execution. See `pkg/templates/maven_linter` for an example. The older
+`types.RegistryAwareHandler`/`GetTasksWithRegistries` shape and name-only
+`tasks.ReadTemplate` remain for compatibility, but they can only resolve from
+matching pins in the default user registry config and fail closed otherwise.
 
 To disclose the resolved source tier in `--dry-run`, implement
 `DescriptionWithSource(tc types.TaskContext) string` (the `types.SourceDescriber`
@@ -828,15 +843,21 @@ Then pass `TemplateFS` to `CreateTemplateTask` so the template is resolved throu
 
 ### Migration: `tasks.ReadTemplate`
 
-`ReadTemplate` now takes the configured registry allowlist as its final
-argument. Nil or empty disables the registry tier (fail closed).
+Registry overrides now require trusted per-template SHA-256 pins from the
+configured registry policy (fail closed when absent). Execution-time tasks read
+`tc.RegistryPolicies`; plan-time handlers should implement
+`GetTasksWithRegistryPolicies` and pass the policies to
+`tasks.ReadTemplateWithPolicies`.
 
 ```go
-// before
-content, err := tasks.ReadTemplate(fs, path, dir, cache, name)
-// after (execution-time path; tc is the types.TaskContext)
+// legacy name-only API (resolves only against default configured pins)
 content, err := tasks.ReadTemplate(fs, path, dir, cache, name, tc.RegistryNames)
-// plan-time handler: implement GetTasksWithRegistries and pass `registries`
+// policy-aware execution-time path; ReadTemplateWithPolicies infers output by
+// stripping ".tpl", while Output supplies the actual rendered path for
+// build-file warning classification when the template name differs
+content, src, err := tasks.ReadTemplateWithPolicies(fs, path, dir, cache, name, tc.RegistryPolicies)
+content, src, err := tasks.ReadTemplateWithPoliciesOutput(fs, path, dir, cache, name, outputPath, tc.RegistryPolicies)
+// plan-time handler: implement GetTasksWithRegistryPolicies and use policies
 ```
 
 ---
