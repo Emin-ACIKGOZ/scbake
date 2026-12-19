@@ -10,20 +10,31 @@ import (
 	"syscall"
 )
 
-// Alive reports whether pid currently exists and, when ownerStart is
-// available, whether it is the same process incarnation. Linux and Darwin
-// provide start tokens; other Unix platforms return an empty token and fall
-// back to the PID-only check.
-func Alive(pid int, ownerStart string) bool {
+// StateOf reports whether pid exists and, when ownerStart is a valid start
+// token, whether it names the same process incarnation. A live PID whose token
+// is missing or unreadable is Unknown, never Dead.
+func StateOf(pid int, ownerStart string) State {
 	if pid <= 0 {
-		return false
-	}
-	if ownerStart != "" {
-		current := StartToken(pid)
-		if current == "" || current != ownerStart {
-			return false
-		}
+		return Dead
 	}
 	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	if err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return Dead
+		}
+		if !errors.Is(err, syscall.EPERM) {
+			return Unknown
+		}
+	}
+	if !ValidStartToken(ownerStart) {
+		return Unknown
+	}
+	current := StartToken(pid)
+	if current == "" {
+		return Unknown
+	}
+	if current == ownerStart {
+		return Live
+	}
+	return Dead
 }

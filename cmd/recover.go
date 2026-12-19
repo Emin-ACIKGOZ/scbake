@@ -21,10 +21,12 @@ var recoverCmd = &cobra.Command{
 its on-disk journal, restoring backed-up files and deleting paths the interrupted
 run created.
 
-Recovery refuses to touch a transaction whose process is still running. Use
---discard to delete an unrecoverable transaction directory without restoring
-its backups. Recovering an interrupted 'new' removes the bootstrap project
-directory as a whole.`,
+Recovery refuses to touch a transaction whose process is still running or
+whose owner cannot be verified. Legacy journals without a process start token
+are refused while their PID exists; pass --force to treat that PID as stale and
+roll the transaction back, or --discard to delete it without restoring its
+backups. A verified live owner is always refused. Recovering an interrupted
+'new' removes the bootstrap project directory as a whole.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -51,8 +53,8 @@ directory as a whole.`,
 				return err
 			}
 			for _, tx := range pending {
-				if tx.Alive {
-					return fmt.Errorf("transaction in %s is still running (pid %d)", tx.Dir, tx.PID)
+				if err := tx.LivenessError(); err != nil && (tx.Verified || (!recoverDiscardFlag && !force)) {
+					return err
 				}
 				action := "recover"
 				if recoverDiscardFlag {
@@ -66,7 +68,10 @@ directory as a whole.`,
 			return nil
 		}
 
-		recovered, err := transaction.RecoverContext(ctx, rootPath, recoverDiscardFlag)
+		recovered, err := transaction.RecoverContextWithOptions(ctx, rootPath, transaction.RecoverOptions{
+			Discard: recoverDiscardFlag,
+			Force:   force,
+		})
 		if err != nil {
 			return err
 		}

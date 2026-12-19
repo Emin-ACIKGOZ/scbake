@@ -331,8 +331,9 @@ func TestRecoverNewRetriesAfterRootRemovalFailure(t *testing.T) {
 	}
 }
 
-// TestRecoverRefusesLiveTransaction ensures recovery never touches a
-// transaction owned by a running process.
+// TestRecoverRefusesLiveTransaction ensures default recovery never touches a
+// transaction whose owner PID is live, even when the platform cannot verify
+// the owner's start token.
 func TestRecoverRefusesLiveTransaction(t *testing.T) {
 	root := t.TempDir()
 	tx, err := New(root)
@@ -351,8 +352,13 @@ func TestRecoverRefusesLiveTransaction(t *testing.T) {
 	if _, err := Recover(root, false); err == nil {
 		t.Fatal("Recover touched a transaction owned by a live process")
 	}
-	if _, err := Recover(root, true); err == nil {
-		t.Fatal("Recover --discard touched a transaction owned by a live process")
+	// Only a verified live owner blocks --discard. Platforms without a start
+	// token treat the live PID as Unknown, which --discard explicitly overrides;
+	// TestRecoverLegacyLivePIDDiscard covers that path.
+	if processStartToken(os.Getpid()) != "" {
+		if _, err := Recover(root, true); err == nil {
+			t.Fatal("Recover --discard touched a transaction with a verified live owner")
+		}
 	}
 	if _, err := os.Stat(created); err != nil {
 		t.Errorf("live transaction path was modified: %v", err)
@@ -388,6 +394,162 @@ func TestRecoverDiscardRemovesTransaction(t *testing.T) {
 	}
 	if _, err := os.Stat(created); err != nil {
 		t.Errorf("discard unexpectedly removed user-visible path %s: %v", created, err)
+	}
+}
+
+// TestRecoverLegacyLivePIDRequiresForce reproduces issue #258: a legacy
+// journal (no owner_start) whose PID now belongs to a live process refuses
+// recovery by default and succeeds only with an explicit force override.
+//
+//nolint:cyclop // Exercises pending inspection, refusal, preservation, and forced recovery.
+func TestRecoverLegacyLivePIDRequiresForce(t *testing.T) {
+	root := t.TempDir()
+	tx, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(root, "created.txt")
+	if err := tx.TrackWrite(created, []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(created, []byte("data"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
+	rewriteJournalOwner(t, tx.tempDir, os.Getpid(), "")
+
+	pending, err := ListPending(root)
+	if err != nil {
+		t.Fatalf("ListPending: %v", err)
+	}
+	if len(pending) != 1 || !pending[0].Alive || pending[0].Verified {
+		t.Fatalf("PendingTransaction = %+v, want one alive unverified owner", pending)
+	}
+	if err := CheckPending(root); err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Fatalf("CheckPending error = %v, want live-owner refusal", err)
+	}
+	if _, err := Recover(root, false); err == nil {
+		t.Fatal("Recover accepted an unverified live PID without confirmation")
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Fatalf("refused recovery removed the created path: %v", err)
+	}
+
+	recovered, err := RecoverWithOptions(root, RecoverOptions{Force: true})
+	if err != nil {
+		t.Fatalf("RecoverWithOptions(force) failed: %v", err)
+	}
+	if recovered != 1 {
+		t.Errorf("RecoverWithOptions(force) recovered %d transactions, want 1", recovered)
+	}
+	if _, err := os.Stat(created); !os.IsNotExist(err) {
+		t.Errorf("forced recovery left created path %s: %v", created, err)
+	}
+}
+
+// TestRecoverLegacyLivePIDDiscard verifies --discard is an explicit override
+// when the owner start token is absent.
+func TestRecoverLegacyLivePIDDiscard(t *testing.T) {
+	root := t.TempDir()
+	tx, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(root, "created.txt")
+	if err := tx.TrackWrite(created, []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(created, []byte("data"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
+	rewriteJournalOwner(t, tx.tempDir, os.Getpid(), "")
+
+	recovered, err := Recover(root, true)
+	if err != nil {
+		t.Fatalf("Recover --discard failed on a legacy live PID: %v", err)
+	}
+	if recovered != 1 {
+		t.Errorf("Recover --discard handled %d transactions, want 1", recovered)
+	}
+	if _, err := os.Stat(tx.tempDir); !os.IsNotExist(err) {
+		t.Errorf("discard left transaction directory %s: %v", tx.tempDir, err)
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Errorf("discard removed created path %s: %v", created, err)
+	}
+}
+
+// TestRecoverMalformedOwnerStartIsConservative verifies a malformed owner_start
+// is sanitized to unknown rather than treated as a mismatched recycled PID.
+func TestRecoverMalformedOwnerStartIsConservative(t *testing.T) {
+	root := t.TempDir()
+	tx, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(root, "created.txt")
+	if err := tx.TrackWrite(created, []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(created, []byte("data"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
+	rewriteJournalOwner(t, tx.tempDir, os.Getpid(), "not-a-token")
+
+	journal, err := readTransactionJournal(tx.tempDir)
+	if err != nil {
+		t.Fatalf("readTransactionJournal: %v", err)
+	}
+	if journal.OwnerStart != "" {
+		t.Errorf("malformed owner_start was not sanitized: %q", journal.OwnerStart)
+	}
+	if _, err := Recover(root, false); err == nil {
+		t.Fatal("Recover treated a malformed token as a recycled PID")
+	}
+	recovered, err := RecoverWithOptions(root, RecoverOptions{Force: true})
+	if err != nil {
+		t.Fatalf("forced recovery after malformed token failed: %v", err)
+	}
+	if recovered != 1 {
+		t.Errorf("forced recovery handled %d transactions, want 1", recovered)
+	}
+}
+
+// TestRecoverVerifiedLiveRefusesExplicitOverride verifies neither force nor
+// discard overrides a matching start token that proves the owner is running.
+func TestRecoverVerifiedLiveRefusesExplicitOverride(t *testing.T) {
+	ownerStart := processStartToken(os.Getpid())
+	if ownerStart == "" {
+		t.Skip("process start tokens are unavailable on this platform")
+	}
+
+	root := t.TempDir()
+	tx, err := New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(root, "created.txt")
+	if err := tx.TrackWrite(created, []byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(created, []byte("data"), fileutil.FilePerms); err != nil {
+		t.Fatal(err)
+	}
+	rewriteJournalOwner(t, tx.tempDir, os.Getpid(), ownerStart)
+
+	for _, opts := range []RecoverOptions{
+		{Force: true},
+		{Discard: true},
+		{Discard: true, Force: true},
+	} {
+		if _, err := RecoverWithOptions(root, opts); err == nil {
+			t.Errorf("RecoverWithOptions(%+v) accepted a verified live owner", opts)
+		}
+	}
+	if _, err := os.Stat(tx.tempDir); err != nil {
+		t.Errorf("refused recovery removed transaction directory: %v", err)
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Errorf("refused recovery removed created path: %v", err)
 	}
 }
 
