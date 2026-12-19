@@ -187,7 +187,7 @@ func runApplyWithManifest(
 		return fmt.Errorf("could not determine project path: %w", err)
 	}
 
-	if err := preflightApplySelection(rc, m, projectPath); err != nil {
+	if err := preflightApplySelection(rc, m, rootPath, projectPath); err != nil {
 		return err
 	}
 

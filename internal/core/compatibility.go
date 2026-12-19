@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"os"
+	"scbake/internal/filesystem/transaction"
 	"scbake/internal/types"
 	"scbake/pkg/templates"
 	"sort"
@@ -57,12 +58,19 @@ func CheckTemplateCompatibility(with []string, languages []string, force bool) e
 		strings.Join(messages, "\n  "))
 }
 
-// preflightApplySelection rejects unknown selections and incompatible
-// language-specific templates before creating transaction state or planning
-// tasks. `new` performs the same compatibility check before creating the
-// project directory; `update` only reconciles recorded templates and remains
-// viable after a forced apply.
-func preflightApplySelection(rc RunContext, m *types.Manifest, projectPath string) error {
+// preflightApplySelection reports an interrupted transaction before rejecting
+// unknown selections or incompatible language-specific templates, before
+// creating transaction state or planning tasks. `new` performs the same
+// compatibility check before creating the project directory; `update` checks
+// the pending transaction while resolving its recorded selection and only
+// reconciles recorded templates so a previously forced template remains
+// updatable.
+func preflightApplySelection(rc RunContext, m *types.Manifest, rootPath, projectPath string) error {
+	if !rc.Update {
+		if err := transaction.CheckPending(rootPath); err != nil {
+			return err
+		}
+	}
 	if rc.Update || rc.NewProject {
 		return nil
 	}

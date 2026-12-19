@@ -4,9 +4,11 @@
 package core
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"scbake/internal/filesystem/transaction"
 	"scbake/internal/manifest"
 	"scbake/internal/types"
 	"scbake/internal/ui"
@@ -269,5 +271,66 @@ func TestRunApplyCompatibilityPreflight(t *testing.T) { //nolint:cyclop // regre
 	}
 	if len(m.Projects) != 1 || m.Projects[0].Language != "go" {
 		t.Errorf("forced apply changed project metadata: %+v", m.Projects)
+	}
+}
+
+// TestRunApplyPendingPrecedesCompatibilitySelection verifies an interrupted
+// transaction is reported before incompatible or invalid selections, for real
+// and dry-run apply runs.
+func TestRunApplyPendingPrecedesCompatibilitySelection(t *testing.T) {
+	cases := []struct {
+		name   string
+		rc     RunContext
+		hidden string
+	}{
+		{
+			name:   "incompatible template",
+			rc:     RunContext{WithFlag: []string{"svelte_linter"}},
+			hidden: "does not support",
+		},
+		{
+			name:   "unknown template",
+			rc:     RunContext{WithFlag: []string{"compat-missing-template"}},
+			hidden: "unknown template",
+		},
+		{
+			name:   "unknown language",
+			rc:     RunContext{LangFlag: "bogus", WithFlag: []string{"editorconfig"}},
+			hidden: "unknown language",
+		},
+	}
+	for _, tc := range cases {
+		for _, dryRun := range []bool{false, true} {
+			name := tc.name + "/real"
+			if dryRun {
+				name = tc.name + "/dry-run"
+			}
+			t.Run(name, func(t *testing.T) {
+				root := t.TempDir()
+				if err := os.WriteFile(filepath.Join(root, fileutil.ManifestFileName),
+					[]byte("[[projects]]\nname = \"api\"\npath = \".\"\nlanguage = \"go\"\n"),
+					fileutil.PrivateFilePerms); err != nil {
+					t.Fatal(err)
+				}
+				writeDeadJournal(t, root)
+
+				rc := tc.rc
+				rc.TargetPath = root
+				rc.ManifestPathArg = "."
+				rc.DryRun = dryRun
+				rc.ConflictStrategy = types.ConflictOverwrite
+
+				err := RunApply(rc, ui.NewPlainReporter(5, dryRun))
+				if !errors.Is(err, transaction.ErrIncompleteTransaction) {
+					t.Fatalf("RunApply error = %v, want incomplete transaction", err)
+				}
+				if !strings.Contains(err.Error(), "incomplete transaction") {
+					t.Errorf("error = %q, want recovery hint", err)
+				}
+				if strings.Contains(err.Error(), tc.hidden) {
+					t.Errorf("selection error %q masked pending transaction: %v", tc.hidden, err)
+				}
+			})
+		}
 	}
 }
