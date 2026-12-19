@@ -189,6 +189,8 @@ scbake new my-backend --lang go --with makefile,ci_github
 
 Applies new language packs or tooling templates to an existing path. Because `scbake` uses its own transaction logic, it does **not** require a clean Git tree to start; rollback and opaque-command caveats still apply. `apply`, `update`, and `drift --repair` require an existing project root and fail instead of creating a missing target directory; use `new` to bootstrap a new project.
 
+Before any task runs, `apply` checks language-specific tooling templates against the target project's known languages: an explicit `--lang`, manifest projects at or below the target path, or the deepest enclosing manifest project when a nested target has no project of its own (including a root project at `.`). An incompatible selection fails before commands such as `npm install` run. Pass `--force` to print a warning and continue anyway. Templates without language restrictions, handlers that declare neither supported-language metadata nor a compatibility predicate, and targets with no known language are treated as compatible; a monorepo root with mixed languages allows a template when at least one target language is supported. A handler's compatibility predicate takes precedence over its metadata. `update` reconciles recorded templates without re-running this compatibility preflight, so a template applied with `--force` remains updatable.
+
 ```bash
 scbake apply [--lang <lang>] [--with <template...>] [--template-dir <dir>] [--conflict-strategy <strategy>] [<path>]
 ```
@@ -789,18 +791,26 @@ Discovery is bounded by the nearest Git root: a manifest at or below that root w
 
 ## Tooling Templates
 
-| Template        | Priority Band           | Features                                       |
-| :-------------- | :---------------------- | :--------------------------------------------- |
-| `community`     | Universal Config (1000) | Scaffolds `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`, and `GOVERNANCE.md` |
-| `editorconfig`  | Universal Config (1000) | Standard file formatting across the project                       |
-| `ci_github`     | CI (1100)               | Conditional CI setup based on detected languages          |
-| `compliance`    | Linter (1200)           | Adds `SECURITY.md`, `dependabot.yml`, `CODEOWNERS`, and a `LICENSE` built from embedded SPDX data |
-| `go_linter`     | Linter (1200)           | Standard `golangci-lint` configuration                     |
-| `maven_linter`  | Linter (1200)           | Checkstyle config + automatic pom.xml plugin integration                       |
-| `svelte_linter` | Linter (1200)           | ESLint 9 integration for Svelte projects          |
-| `makefile`      | Build System (1400)     | Universal build/lint scripts for all projects  |
-| `devcontainer`  | Dev Env (1500)          | Containerized DX with auto-detected toolchains |
-| `git`  | Version Control (2000)          | Initializes repo, stages all files, and creates initial commit. Skipped with a notice inside an existing work tree, below an ancestor `.git` marker, or when `.git` already exists; when it actually initializes, requires a resolvable Git identity |
+| Template        | Languages | Priority Band           | Features                                       |
+| :-------------- | :-------- | :---------------------- | :--------------------------------------------- |
+| `community`     | all       | Universal Config (1000) | Scaffolds `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`, and `GOVERNANCE.md` |
+| `editorconfig`  | all       | Universal Config (1000) | Standard file formatting across the project                       |
+| `ci_github`     | all       | CI (1100)               | Conditional CI setup based on detected languages          |
+| `compliance`    | all       | Linter (1200)           | Adds `SECURITY.md`, `dependabot.yml`, `CODEOWNERS`, and a `LICENSE` built from embedded SPDX data; requires `--license` and `--copyright-holder` |
+| `go_linter`     | go        | Linter (1200)           | Standard `golangci-lint` configuration                     |
+| `maven_linter`  | spring    | Linter (1200)           | Checkstyle config + automatic pom.xml plugin integration                       |
+| `svelte_linter` | svelte    | Linter (1200)           | ESLint 9 integration for Svelte projects; requires `npm`          |
+| `makefile`      | all       | Build System (1400)     | Universal build/lint scripts for all projects  |
+| `devcontainer`  | all       | Dev Env (1500)          | Containerized DX with auto-detected toolchains |
+| `git`  | all       | Version Control (2000)          | Initializes repo, stages all files, and creates initial commit. Skipped with a notice inside an existing work tree, below an ancestor `.git` marker, or when `.git` already exists; when it actually initializes, requires `git` and a resolvable Git identity |
+
+`scbake list templates` is the authoritative summary: it prints each template's
+description, supported languages, required binaries and flags, and `--set`
+keys. Language-specific templates are rejected before execution when the target
+project uses a different language, unless `--force` is given (which warns and
+continues). Handlers that declare neither supported-language metadata nor a
+compatibility predicate are treated as compatible with every language; a
+`CompatibilityProvider` predicate takes precedence over metadata.
 
 The `compliance` template resolves `--license` from an SPDX License List
 snapshot embedded in the binary, so license generation works offline. See
@@ -869,7 +879,7 @@ task := &tasks.InsertXMLTask{
 | Flag                  | Description                                          |
 | :-------------------- | :--------------------------------------------------- |
 | `--dry-run`           | Show planned changes without applying them            |
-| `--force`             | Override safety checks                               |
+| `--force`             | Override safety checks for overwrites and template language compatibility |
 | `--template-dir`      | Directory with custom template overrides (env: `SCBAKE_TEMPLATE_DIR`) |
 | `--allow-ancestor-search` | Allow ancestor `scbake.toml` discovery when no Git root bounds the tree |
 | `--conflict-strategy` | How to resolve file drift: `merge`, `fail`, `overwrite`, `artifact`, `keep-local` |

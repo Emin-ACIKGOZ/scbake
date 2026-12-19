@@ -40,8 +40,12 @@ var (
 var newCmd = &cobra.Command{
 	Use:   "new <project-name> [--lang <lang>] [--with <template...>]",
 	Short: "Create a new standalone project",
-	Long:  `Creates a new directory and applies the specified language pack and templates.`,
-	Args:  cobra.ExactArgs(1),
+	Long: `Creates a new directory and applies the specified language pack and templates.
+
+Language-specific templates must match the selected project language; an
+incompatible selection fails before the directory is created unless --force is
+set, in which case scbake prints a warning and continues.`,
+	Args: cobra.ExactArgs(1),
 	PreRunE: func(*cobra.Command, []string) error {
 		return types.ValidateConflictStrategy(newConflictStrategyFlag)
 	},
@@ -148,7 +152,20 @@ func validatePostGitSelection(projectName string, setVars map[string]string) err
 	if err := validateSelectionNames(projectName); err != nil {
 		return err
 	}
+	if err := validateTemplateCompatibility(); err != nil {
+		return err
+	}
 	return validateComplianceSelection(setVars)
+}
+
+// validateTemplateCompatibility rejects a language-specific tooling template
+// selected for a different new project language before anything is created.
+func validateTemplateCompatibility() error {
+	var languages []string
+	if newLangFlag != "" {
+		languages = []string{newLangFlag}
+	}
+	return core.CheckTemplateCompatibility(newWithFlag, languages, force)
 }
 
 // validateSelectionNames rejects an unknown language or template before the
