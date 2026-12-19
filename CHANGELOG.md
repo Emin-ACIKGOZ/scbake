@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **cmd:** Fail registry-backed runs on corrupt config (#323)
 - **transaction:** Implement process start tokens on macOS and Windows (#324)
 - **transaction:** Require confirmation for unverified live journals (#325)
+- **ci:** Configure git identity before tagging releases (#326)
 
 ### Continuous Integration
 
