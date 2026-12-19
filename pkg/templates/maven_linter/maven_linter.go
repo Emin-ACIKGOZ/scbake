@@ -22,6 +22,14 @@ type Handler struct{}
 // TemplateFS implements templates.TemplateFSProvider.
 func (h *Handler) TemplateFS() embed.FS { return templates }
 
+var metadata = types.TemplateMetadata{
+	Description:        "Configure Maven Checkstyle and inject the plugin into pom.xml",
+	SupportedLanguages: []string{"spring"},
+}
+
+// TemplateMetadata implements templates.MetadataProvider.
+func (h *Handler) TemplateMetadata() types.TemplateMetadata { return metadata }
+
 // Handler resolves registry-cached templates at plan time, so it implements the
 // optional types.RegistryAwareHandler interface used by core.
 var _ types.RegistryAwareHandler = (*Handler)(nil)
