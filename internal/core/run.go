@@ -71,10 +71,14 @@ type RunContext struct {
 	// RegistryNames is the set of configured registry names. Registry cache
 	// resolution is limited to these names; an empty set disables the registry
 	// tier (fail closed).
-	RegistryNames   []string
-	License         string
-	CopyrightHolder string
-	SetVars         map[string]string
+	RegistryNames []string
+	// ResetTemplateSource allows update (and drift --repair) to accept a
+	// template source that differs from the recorded provenance, re-recording
+	// the current resolution.
+	ResetTemplateSource bool
+	License             string
+	CopyrightHolder     string
+	SetVars             map[string]string
 
 	// Ctx is the caller's cancellation context. It is typically the CLI signal
 	// context; nil means context.Background(). buildTaskContext derives the
@@ -274,6 +278,9 @@ func runUpdateWith(rc RunContext, reporter types.Reporter, load manifestLoader) 
 			}
 		}
 		return fmt.Errorf("%s records no templates for %q; nothing to update", fileutil.ManifestFileName, rc.ManifestPathArg)
+	}
+	if err := checkUpdateProvenance(rc, m, rootPath, relPath, lang, withTemplates); err != nil {
+		return err
 	}
 
 	rc.LangFlag = lang

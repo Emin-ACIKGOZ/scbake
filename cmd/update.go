@@ -19,7 +19,10 @@ import (
 // the total matches the apply run (#271).
 const runUpdateTotalSteps = runApplyTotalSteps
 
-var updateConflictStrategyFlag string
+var (
+	updateConflictStrategyFlag    string
+	updateResetTemplateSourceFlag bool
+)
 
 var updateCmd = &cobra.Command{
 	Use:   "update [path]",
@@ -30,6 +33,13 @@ bringing a generated project up to date without clobbering local edits.
 With no template change the command is a no-op, so it is safe to run repeatedly.
 A managed LICENSE that already matches its recorded hash is not re-rendered; use
 apply --with compliance to change license terms.
+
+Each recorded template entry pins its source provenance: a built-in version,
+an override directory hash, or a registry name and version. Update refuses when
+the current resolution differs from that source, so a custom override cannot
+silently revert to the built-in template. Supply the recorded --template-dir or
+registry configuration, or pass --reset-template-source to accept the new
+source explicitly.
 
 Paths detached with 'scbake unmanage' stay unmanaged: update does not re-manage
 them, not even with --force. Re-manage one by running 'scbake apply --force'
@@ -63,6 +73,7 @@ with the same language/template selection and path.`,
 			DryRun:              dryRun,
 			Force:               force,
 			ConflictStrategy:    updateConflictStrategyFlag,
+			ResetTemplateSource: updateResetTemplateSourceFlag,
 			TemplateDir:         resolvedTemplateDir,
 			RegistryCacheDir:    cacheDir,
 			RegistryNames:       registryNames,
@@ -89,5 +100,11 @@ func init() {
 		"conflict-strategy",
 		types.ConflictMerge,
 		"Conflict resolution strategy: merge, fail, overwrite, artifact, keep-local",
+	)
+	updateCmd.Flags().BoolVar(
+		&updateResetTemplateSourceFlag,
+		"reset-template-source",
+		false,
+		"Accept a template source that differs from the recorded provenance",
 	)
 }

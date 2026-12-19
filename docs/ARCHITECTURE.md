@@ -335,10 +335,12 @@ scbake_version = "v0.3.0"
   name = "demo"
   path = "."
   language = "go"
+  source = "builtin@v0.16.32"
 
 [[templates]]
   name = "editorconfig"
   path = "."
+  source = "builtin@v0.16.32"
 
 [metadata]
   go_version = "1.27.3"
@@ -352,23 +354,12 @@ scbake_version = "v0.3.0"
 | Key | Meaning |
 |-----|---------|
 | `scbake_version` | Manifest **schema** version, not the CLI release version. Written from `manifest.DefaultSbakeVersion` (`internal/manifest/io.go`). |
-| `[[projects]]` | One table per applied language pack. `path` is relative to the manifest root (`"."` for the root project). Optional `source` records language-pack template resolution provenance. |
-| `[[templates]]` | One table per applied tooling template, recording its `name`, the `path` it was applied to, and an optional `source` provenance string. A source descriptor is `builtin@<version>`, `override:<hash>`, or `registry:<name>@<version>[#<cache-identity>]`; contributing descriptors are joined with sorted `;` separators and registry names/versions are percent-encoded when needed (see `internal/provenance`). Validation requires the canonical sorted, deduplicated, percent-encoded form and rejects non-canonical composites. Names recorded in provenance must also reject terminal control and format characters. Like `[[projects]].path`, `path` is relative to the manifest root (`"."` for an apply at the root). |
+| `[[projects]]` | One table per applied language pack. `path` is relative to the manifest root (`"."` for the root project). An optional `source` pins the language pack's overridable template provenance using the same grammar as `[[templates]].source`; omitted for legacy entries and packs with no overridable files. |
+| `[[templates]]` | One table per applied tooling template, recording its `name`, the `path` it was applied to, and an optional `source` provenance string. A descriptor is `builtin@<scbake version>`, `override:<sha256 of canonical override path relative to the manifest root where possible>`, or `registry:<name>@<version>[#<cache-identity>]`; unversioned registries use an empty version segment with the identity, and contributing tiers are joined with sorted `;` separators. Validation requires the canonical sorted, deduplicated, percent-encoded form and rejects non-canonical composites. Registry versions use `ValidateVersion`, and registry names recorded in provenance must also reject terminal control/format characters (the path-only `ValidateName` contract stays compatible for project names); components are percent-encoded when outside the safe token set. Like `[[projects]].path`, `path` is relative to the manifest root (`"."` for an apply at the root). `source` is omitted for handlers with no overridable template files; legacy entries without `source` load and are backfilled on the next mutating run. Malformed sources fail closed on load and save. |
 | `[metadata]` | Inputs declared by template schemas (including defaults), values passed with `--set`, and `--license`/`--copyright-holder`. Omitted when empty. |
 | `[managed_files]` | SHA-256 of every template-rendered file scbake manages, EOL-insensitive for NUL-free content, keyed by path relative to the manifest root. Drives `update` and `drift`. Omitted when empty. |
 | `[accepted_files]` | Optional map of root-relative managed key to the SHA-256 of working-tree bytes the user accepted with `scbake accept`. Drift compares the working tree against this hash; `managed_files` and the committed base stay pristine. Omitted when empty. |
 | `unmanaged_files` | Optional sorted, deduplicated list of root-relative paths detached with `scbake unmanage`. `update`/`drift --repair` filter their managed writers at plan time, and `apply` skips them unless `--force` re-manages the path. Omitted when empty. |
-
-The optional `[[projects]].source` and `[[templates]].source` fields are
-additive and do not change `scbake_version`. Legacy manifests without them load
-unchanged and are backfilled on the next mutating run; malformed sources fail
-closed on load and save. Recording is implemented by this layer: core resolves
-each selected handler's embedded `.tpl` files through the override, registry,
-and built-in chain and records every contributing descriptor as a sorted
-composite. Built-in version, portable override identity, and registry
-name/version plus verified cache identity are pinned; handlers with no
-overridable template files omit `source`. Update-time enforcement of recorded
-sources is added by a later layer.
 
 `[[projects]].path` and `[[templates]].path` name the same directory as the
 matching `[managed_files]` key prefix: keys are root-relative, so a `"."` entry
@@ -411,13 +402,14 @@ really is the root project.
 
 The hashes above are real values from the current embedded templates; they change
 whenever a rendered template changes. `[metadata]`, `[managed_files]`,
-`[accepted_files]`, and `unmanaged_files` are omitted entirely when empty, so a
-manifest for a run with no language pack has no `[[projects]]` or `[metadata]`
-table. The accepted and unmanaged fields are additive and do not change
-`scbake_version`; an older binary ignores them and may drop them on save. It
-reports accepted edits as drift, recreates and re-records a missing detached
-path, and writes an existing detached file to a `.scbake-new` artifact instead
-of re-managing it.
+`[accepted_files]`, `unmanaged_files`, and project/template `source` values are
+omitted when empty, so a manifest for a run with no language pack has no
+`[[projects]]` or `[metadata]` table. The accepted, unmanaged, and source fields
+are additive and do not change `scbake_version`; an older binary ignores them
+and may drop them on save. It reports accepted edits as drift, recreates and
+re-records a missing detached path, writes an existing detached file to a
+`.scbake-new` artifact instead of re-managing it, and loses recorded source
+provenance so a later update can resolve a different template.
 
 **Why this matters**:
 - ✅ Consistency: `scbake apply` re-reads manifest
@@ -453,26 +445,26 @@ ReadTemplate(efs, tplPath, overrideDir, registryCacheDir, templateName, registri
            Not found → error
 ```
 
-**Provenance recording:** core walks each selected handler's embedded `.tpl`
+**Provenance recording:** core walks the selected handler's embedded `.tpl`
 files (template handlers via `templates.TemplateFSProvider`, language handlers
 via `lang.TemplateFSProvider` plus task fallback), resolves each through the
 same chain, and records every contributing descriptor as a sorted,
-deduplicated `;`-separated composite. A built-in file contributes
-`builtin@<version>` from the scbake build version. Any override file
-contributes `override:<hash>`, where the hash is SHA-256 of the canonical
-override path relative to the manifest root when they share a volume (symlinks
-resolved, casing preserved, absolute-path fallback across volumes). Any
-registry file contributes `registry:<name>@<version>#<cache-identity>`:
-`<version>` is the configured cache-manifest version (empty for an unversioned
-registry) and `<cache-identity>` is SHA-256 over the verified cache tree hash
-and download source key, so a re-pull that changes content or the download
-source URL changes the recorded identity. A literal configured version named
-`latest` stays distinct from the empty unversioned segment. Names and versions
-use `templateregistry.ValidateName` and `ValidateVersion` and are
-percent-encoded in the manifest when needed, so names with `@`/spaces and
-versions with slash/colon remain usable. Handlers with no `.tpl` files omit
-`source`; selected legacy entries refresh their source on the next mutating
-run, including clearing stale provenance when the planned source becomes empty.
+deduplicated `;`-separated composite. A pure built-in entry records
+`builtin@<version>` from the scbake build version. Any override file contributes
+`override:<hash>`, where the hash is SHA-256 of the canonical override path
+relative to the manifest root when they share a volume (symlinks resolved,
+casing preserved, absolute-path fallback across volumes), so edits within the
+same override directory remain ordinary updates while a missing, different, or
+moved override is detected. Any registry file contributes
+`registry:<name>@<version>#<cache-identity>`: `<version>` is the configured
+cache-manifest version (empty for an unversioned registry) and
+`<cache-identity>` is SHA-256 over the verified cache tree hash and download
+source key. A re-pull that changes content, version/name, or source URL therefore
+changes provenance even when a template is partly overridden or the registry is
+unversioned; a literal version named `latest` stays distinct from the empty
+unversioned segment. Registry names and versions use the shared path/version validators plus
+provenance control/format safety and are percent-encoded in the manifest when
+needed, so names with `@`/spaces and versions with slash/colon remain usable.
 
 **How the cache is populated:**
 1. `scbake template registry add <name> <url>` — registers a remote source
@@ -574,9 +566,16 @@ scbake processes before the manifest is loaded.
 `scbake update` replays the selection recorded in the manifest instead of CLI
 flags. Two properties make it safe:
 
-- **Provenance.** `[[templates]]` records the real `{name, path}` of every
-  tooling template, and `[[projects]]` records each project's `language`, so
-  `update` can reconstruct exactly what `apply` ran (D2).
+- **Provenance.** `[[templates]]` records the real
+  `{name, path, source}` of every tooling template, and `[[projects]]` records
+  each project's `language, source`, so `update` can reconstruct what `apply`
+  ran (D2). Before planning, each selected language pack's and template's
+  current resolution (including every contributing mixed-tier descriptor) is
+  compared with its recorded source; a mismatch (for example, an override
+  missing and falling back to built-in, a mixed registry version/content/URL
+  change, or an unversioned re-pull) fails before any write unless
+  `--reset-template-source` accepts and re-records the new source. Legacy
+  entries without `source` are allowed and backfilled.
 - **Pristine committed base.** Every managed write stores its rendered bytes
   under `.scbake-base/<path>`. When both the template and the working file
   changed, `update` runs a conservative line-oriented three-way merge
