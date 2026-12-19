@@ -137,7 +137,7 @@ func Execute() {
 func init() {
 	// Add persistent flags, available to all subcommands
 	rootCmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "Show what changes would be made without executing them")
-	rootCmd.PersistentFlags().BoolVar(&force, "force", false, "Override safety checks for file overwrites")
+	rootCmd.PersistentFlags().BoolVar(&force, "force", false, "Override safety checks for file overwrites and template language compatibility")
 	rootCmd.PersistentFlags().StringVar(&templateDirFlag, "template-dir", os.Getenv("SCBAKE_TEMPLATE_DIR"), "Directory containing custom template overrides (default: $SCBAKE_TEMPLATE_DIR)")
 	rootCmd.PersistentFlags().BoolVar(
 		&allowAncestorSearch,

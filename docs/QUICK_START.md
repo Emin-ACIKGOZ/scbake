@@ -124,16 +124,24 @@ can commit into that repository.
 
 ## Available Templates
 
-| Template | What it does |
-|----------|--|
-| **git** | Initialize repo, first commit (skipped inside an existing work tree, below a `.git` marker, or when `.git` exists; when it actually initializes, requires a Git identity) |
-| **editorconfig** | Standard editor formatting |
-| **ci_github** | GitHub Actions workflows |
-| **makefile** | Universal build scripts |
-| **go_linter** | golangci-lint config |
-| **maven_linter** | Checkstyle for Java |
-| **svelte_linter** | ESLint for Svelte |
-| **devcontainer** | VS Code dev container |
+| Template | Languages | What it does |
+|----------|-----------|--|
+| **git** | all | Initialize repo, first commit (skipped inside an existing work tree, below a `.git` marker, or when `.git` exists; when it actually initializes, requires a Git identity) |
+| **editorconfig** | all | Standard editor formatting |
+| **ci_github** | all | GitHub Actions workflows |
+| **makefile** | all | Universal build scripts |
+| **go_linter** | go | golangci-lint config |
+| **maven_linter** | spring | Checkstyle for Spring/Java |
+| **svelte_linter** | svelte | ESLint for Svelte (requires `npm`) |
+| **devcontainer** | all | VS Code dev container |
+
+`scbake list templates` also shows each template's description, supported
+languages, required binaries/flags, and `--set` keys. A language-specific
+template selected for a different project language fails before any task runs;
+add `--force` to print a warning and apply it anyway. Templates that declare
+neither supported-language metadata nor a compatibility predicate (including
+simple custom handlers) are treated as compatible with every language; a
+handler's compatibility predicate takes precedence over its metadata.
 
 ## Dry-Run (Preview Without Changes)
 
@@ -152,6 +160,11 @@ If scbake warns about overwrites:
 ./scbake apply --force --with go_linter
 # Overrides existing files
 ```
+
+`--force` also overrides the template language compatibility preflight: scbake
+prints a warning naming the mismatch, then runs the selected template. Use it
+only when you intentionally want a language-specific template in a different
+project.
 
 ## Extend scbake
 

@@ -59,11 +59,26 @@ type TemplateFSProvider interface {
 // MetadataProvider is an optional interface a Handler can implement to expose
 // discovery metadata such as its description, supported languages, required
 // binaries and flags, and --set keys. Handlers that do not implement it are
-// listed without metadata and treated as language-agnostic.
+// listed without metadata. A metadata-only handler derives compatibility from
+// SupportedLanguages; a handler implementing CompatibilityProvider uses that
+// predicate instead, including when its metadata is empty.
 type MetadataProvider interface {
 	Handler
 	// TemplateMetadata returns the template's discovery metadata.
 	TemplateMetadata() types.TemplateMetadata
+}
+
+// CompatibilityProvider is an optional predicate a Handler can implement to
+// declare which project languages it supports. When implemented, the predicate
+// takes precedence over MetadataProvider SupportedLanguages, including when
+// that metadata is empty or disagrees. Handlers implementing neither interface
+// default to compatible with every language, so custom and third-party
+// templates are not blocked by an unknown compatibility declaration.
+type CompatibilityProvider interface {
+	Handler
+	// SupportsLanguage reports whether the template can be applied to a
+	// project whose language is language. An empty language means unknown.
+	SupportsLanguage(language string) bool
 }
 
 // Compile-time guards: every built-in template must publish discovery metadata.
@@ -152,6 +167,45 @@ func GetMetadata(tmplName string) (types.TemplateMetadata, error) {
 		return mp.TemplateMetadata(), nil
 	}
 	return types.TemplateMetadata{}, nil
+}
+
+// SupportsLanguage reports whether tmplName can run in a project whose language
+// is language. A handler implementing CompatibilityProvider uses that predicate
+// first. Otherwise a MetadataProvider derives compatibility from its
+// SupportedLanguages; handlers implementing neither interface, metadata-only
+// handlers without SupportedLanguages, and an empty language are treated as
+// compatible (unknown compatibility is allowed).
+func SupportsLanguage(tmplName, language string) (bool, error) {
+	handlersLock.RLock()
+	defer handlersLock.RUnlock()
+
+	h, ok := handlers[tmplName]
+	if !ok {
+		return false, fmt.Errorf("unknown template: %s", util.Sanitize(tmplName))
+	}
+	if cp, ok := h.(CompatibilityProvider); ok {
+		return cp.SupportsLanguage(language), nil
+	}
+	if mp, ok := h.(MetadataProvider); ok {
+		return mp.TemplateMetadata().SupportsLanguage(language), nil
+	}
+	return true, nil
+}
+
+// HasCompatibilityPredicate reports whether tmplName implements the optional
+// CompatibilityProvider predicate. When true, that predicate is authoritative
+// for compatibility and may disagree with TemplateMetadata; when false,
+// compatibility is derived from metadata SupportedLanguages.
+func HasCompatibilityPredicate(tmplName string) (bool, error) {
+	handlersLock.RLock()
+	defer handlersLock.RUnlock()
+
+	h, ok := handlers[tmplName]
+	if !ok {
+		return false, fmt.Errorf("unknown template: %s", util.Sanitize(tmplName))
+	}
+	_, ok = h.(CompatibilityProvider)
+	return ok, nil
 }
 
 // ListTemplates returns the sorted names of all supported templates.
