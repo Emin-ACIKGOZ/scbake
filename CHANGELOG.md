@@ -4,6 +4,17 @@ All notable changes to scbake are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.17.0] - 2026-12-19
+
+### Continuous Integration
+
+- **security:** Add pinned gitleaks repository scan (#314)
+- **release:** Verify artifacts before publishing releases (#315)
+
+### Features
+
+- **provenance:** Add template source schema and parser (#316)
+
 ## [0.16.32] - 2026-12-18
 
 ### Bug Fixes
