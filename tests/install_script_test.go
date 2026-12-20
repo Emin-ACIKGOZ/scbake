@@ -692,16 +692,17 @@ func TestInstallScriptRefusesSymlinkToDirectoryAtBinaryPath(t *testing.T) {
 	}
 }
 
+// windowsUnameStub makes the installer take its Windows branch on any host.
+const windowsUnameStub = "#!/bin/sh\ncase \"$1\" in\n  -m) echo x86_64 ;;\n  *) echo MINGW64_NT-10.0 ;;\nesac\n"
+
 // TestInstallScriptRejectsWindowsOnlyPrefixForms checks that on Windows the
-// drive-relative (C:foo) and backslash-rooted (\foo, \\server\share) prefixes
-// are refused before anything is created, instead of being resolved against
-// $PWD. uname is stubbed so the installer takes its Windows branch on any host.
+// drive-relative (C:foo) and backslash-rooted (\foo) prefixes are refused
+// before anything is created, instead of being resolved against $PWD.
 func TestInstallScriptRejectsWindowsOnlyPrefixForms(t *testing.T) {
-	const unameStub = "#!/bin/sh\ncase \"$1\" in\n  -m) echo x86_64 ;;\n  *) echo MINGW64_NT-10.0 ;;\nesac\n"
-	for _, prefix := range []string{`C:foo`, `\foo`, `\\server\share`} {
+	for _, prefix := range []string{`C:foo`, `\foo`} {
 		t.Run(prefix, func(t *testing.T) {
 			stubDir := setupStubBinaries(t)
-			if err := os.WriteFile(filepath.Join(stubDir, "uname"), []byte(unameStub), 0o755); err != nil { //nolint:gosec // test stub
+			if err := os.WriteFile(filepath.Join(stubDir, "uname"), []byte(windowsUnameStub), 0o755); err != nil { //nolint:gosec // test stub
 				t.Fatalf("write uname stub: %v", err)
 			}
 			work := t.TempDir()
@@ -722,6 +723,37 @@ func TestInstallScriptRejectsWindowsOnlyPrefixForms(t *testing.T) {
 				t.Errorf("installer created %d entries in the invocation directory\noutput:\n%s", len(entries), out)
 			}
 		})
+	}
+}
+
+// TestInstallScriptAcceptsWindowsUNCPrefixAsAbsolute checks that on Windows a
+// UNC prefix (\\server\share\bin) is treated as fully qualified: it is not
+// refused as unsupported, and it is not resolved against $PWD, so nothing is
+// installed into the invocation directory. The location is not asserted from
+// the log output because the installer prints it with echo -e, which turns
+// backslash sequences such as \b into control characters.
+func TestInstallScriptAcceptsWindowsUNCPrefixAsAbsolute(t *testing.T) {
+	prefix := `\\server\share\bin`
+	stubDir := setupStubBinaries(t)
+	if err := os.WriteFile(filepath.Join(stubDir, "uname"), []byte(windowsUnameStub), 0o755); err != nil { //nolint:gosec // test stub
+		t.Fatalf("write uname stub: %v", err)
+	}
+	work := t.TempDir()
+	t.Chdir(work)
+
+	out, err := runInstallerPinned(t, stubDir, "v9.9.9", prefix, filepath.Join(work, "sudo.log"))
+	if err != nil {
+		t.Fatalf("expected UNC prefix %q to be accepted, got %v\noutput:\n%s", prefix, err, out)
+	}
+	if strings.Contains(out, "Unsupported install path") {
+		t.Errorf("UNC prefix %q was refused as unsupported\noutput:\n%s", prefix, out)
+	}
+	entries, readErr := os.ReadDir(work)
+	if readErr != nil {
+		t.Fatalf("read work dir: %v", readErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("installer created %d entries in the invocation directory\noutput:\n%s", len(entries), out)
 	}
 }
 
