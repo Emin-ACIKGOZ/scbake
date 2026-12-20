@@ -6,57 +6,105 @@
 package tasks
 
 import (
+	"os"
+	"path/filepath"
+	"scbake/internal/types"
 	"strings"
 	"testing"
 )
 
-// FuzzContentAlreadyPresentIdempotency checks that the pure line-aligned
-// "already present" predicate agrees with the newline-padding rule used by
-// appendFileContent. For any non-whitespace content that is reported absent,
-// simulating exactly one append must make it present, so a second append can
-// never be needed.
+type contentIdempotencySeed struct {
+	name        string
+	existing    string
+	content     string
+	wantPresent bool
+}
+
+// FuzzContentAlreadyPresentIdempotency exercises AppendFileTask.Execute at the
+// observable file boundary. For every input it asserts that already-present
+// content leaves the file byte-identical (no duplicate write) while absent
+// content is appended exactly once using the documented newline separator, and
+// that a second execution is a no-op.
+//
+//nolint:cyclop // Fuzz oracle checks seed expectations, first execution, and idempotent second execution.
 func FuzzContentAlreadyPresentIdempotency(f *testing.F) {
-	// Empty file and empty content.
-	f.Add("", "")
-	// Plain .gitignore content.
-	f.Add("vendor/\n*.log\n", ".scbake/\n")
-	// Existing file without a trailing newline.
-	f.Add("vendor/", "*.log")
-	// Content already present (single line, multiline).
-	f.Add(".scbake/\n", ".scbake/\n")
-	f.Add("a\nb\nc\n", "b\nc")
-	// Content absent despite sharing lines.
-	f.Add("a\nb\nc\n", "b\nd")
-	// CRLF and comments.
-	f.Add("# .scbake/\r\nvendor/\r\n", ".scbake/\n")
-	f.Add("# .scbake/\r\n", ".scbake/\n")
-	// Leading/trailing blank lines in content.
-	f.Add("x\n", "\nscbake/\n\n")
+	seeds := []contentIdempotencySeed{
+		// Empty file and whitespace-only content are treated as present no-ops.
+		{name: "empty file and content", existing: "", content: "", wantPresent: true},
+		{name: "whitespace-only content", existing: ".scbake/\n", content: " \t\n", wantPresent: true},
+		// Plain .gitignore content absent from the file.
+		{name: "plain absent", existing: "vendor/\n*.log\n", content: ".scbake/\n", wantPresent: false},
+		// Existing file without a trailing newline and a partial line.
+		{name: "existing without trailing newline", existing: "vendor/", content: "*.log", wantPresent: false},
+		// Content already present (single line, multiline).
+		{name: "exact present line", existing: ".scbake/\n", content: ".scbake/\n", wantPresent: true},
+		{name: "present multiline block", existing: "a\nb\nc\n", content: "b\nc", wantPresent: true},
+		// Content absent despite sharing lines.
+		{name: "similar but different block", existing: "a\nb\nc\n", content: "b\nd", wantPresent: false},
+		// A substring is not a standalone line-aligned block and must append.
+		{name: "substring is not a standalone block", existing: "some-extra-content", content: "content", wantPresent: false},
+		// CRLF and comments.
+		{name: "CRLF comment line", existing: "# .scbake/\r\nvendor/\r\n", content: ".scbake/\n", wantPresent: false},
+		{name: "CRLF comment only", existing: "# .scbake/\r\n", content: ".scbake/\n", wantPresent: false},
+		{name: "CRLF multiline present", existing: "line1\r\nline2\r\nline3", content: "line2", wantPresent: true},
+		// Leading/trailing blank lines in content.
+		{name: "leading/trailing blanks absent", existing: "x\n", content: "\nscbake/\n\n", wantPresent: false},
+		{name: "internal blank line present", existing: "a\n\nb\n", content: "a\n\nb", wantPresent: true},
+		// Indentation differences on line edges are ignored.
+		{name: "indentation-insensitive block", existing: "  indented\n\tblock\n", content: "indented\nblock", wantPresent: true},
+	}
+	for _, seed := range seeds {
+		if got := contentAlreadyPresent(seed.existing, seed.content); got != seed.wantPresent {
+			f.Fatalf("seed %s: contentAlreadyPresent(%q, %q) = %v, want %v",
+				seed.name, seed.existing, seed.content, got, seed.wantPresent)
+		}
+		f.Add(seed.existing, seed.content)
+	}
 
 	f.Fuzz(func(t *testing.T, existing, content string) {
 		present := contentAlreadyPresent(existing, content)
 
-		if strings.TrimSpace(content) == "" {
-			if !present {
-				t.Fatalf("whitespace-only content must be treated as present: existing=%q content=%q", existing, content)
+		dir := t.TempDir()
+		filePath := filepath.Join(dir, "f")
+		if err := os.WriteFile(filePath, []byte(existing), 0o600); err != nil {
+			t.Fatalf("seeding append target: %v", err)
+		}
+
+		task := &AppendFileTask{FilePath: "f", Content: content}
+		tc := types.TaskContext{TargetPath: dir}
+		if err := task.Execute(tc); err != nil {
+			t.Fatalf("Execute() failed: %v", err)
+		}
+
+		//nolint:gosec // test fixture created inside t.TempDir()
+		got, err := os.ReadFile(filePath)
+		if err != nil {
+			t.Fatalf("reading append target after Execute: %v", err)
+		}
+
+		want := []byte(existing)
+		if !present {
+			if len(want) > 0 && want[len(want)-1] != '\n' {
+				want = append(want, '\n')
 			}
-			return
+			want = append(want, content...)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("Execute() wrote %q, want %q (existing=%q content=%q present=%v)",
+				got, want, existing, content, present)
 		}
 
-		if present {
-			return
+		if err := task.Execute(tc); err != nil {
+			t.Fatalf("second Execute() failed: %v", err)
 		}
-
-		// Simulate the append performed by appendFileContent: pad with a
-		// single newline first when a non-empty file does not end with one.
-		appended := existing
-		if len(appended) > 0 && appended[len(appended)-1] != '\n' {
-			appended += "\n"
+		//nolint:gosec // test fixture created inside t.TempDir()
+		final, err := os.ReadFile(filePath)
+		if err != nil {
+			t.Fatalf("reading append target after second Execute: %v", err)
 		}
-		appended += content
-
-		if !contentAlreadyPresent(appended, content) {
-			t.Fatalf("append is not idempotent: existing=%q content=%q appended=%q", existing, content, appended)
+		if string(final) != string(want) {
+			t.Fatalf("second Execute() was not idempotent: wrote %q, want %q (existing=%q content=%q present=%v)",
+				final, want, existing, content, present)
 		}
 	})
 }

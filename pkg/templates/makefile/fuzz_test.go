@@ -4,24 +4,14 @@
 package makefile
 
 import (
-	"bytes"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
-	"text/template"
 
 	"scbake/internal/types"
 )
-
-// fuzzTemplateFuncs intentionally mirrors only the custom helpers the
-// production renderer installs in pkg/tasks. tasks.templateFuncs is unexported,
-// and the Makefile template currently calls only quote; reusing the production
-// map would require adding an export solely for tests.
-var fuzzTemplateFuncs = template.FuncMap{
-	"quote": func(s string) string { return fmt.Sprintf("%q", s) },
-}
 
 // emptySubshellRecipe matches a rendered recipe line whose subshell has no
 // command after `&&`, e.g. `(cd . && )`. Anchoring on a recipe line avoids
@@ -35,8 +25,10 @@ var emptySubshellRecipe = regexp.MustCompile(`(?m)^[ \t]*\(cd[^\n]*&&[ \t]+\)`)
 // recipe command, e.g. `(cd . && $(MAKE_TEST_COMMAND_))`.
 var emptyLanguageTestRef = regexp.MustCompile(`(?m)^[ \t]*\(cd[^\n]*\$\(MAKE_TEST_COMMAND_\)`)
 
-// FuzzMakefileTestTarget renders the embedded Makefile template in memory for
-// arbitrary manifest data and asserts the #148 test-target contract:
+// FuzzMakefileTestTarget renders the embedded Makefile template through the
+// existing production-path package helper (Handler.GetTasks +
+// CreateTemplateTask.Execute) for arbitrary manifest data and asserts the #148
+// test-target contract:
 //
 //  1. rendering never errors or panics for arbitrary string data;
 //  2. no recipe contains an empty subshell `(cd ... && )` or the empty-suffix
@@ -74,7 +66,7 @@ func FuzzMakefileTestTarget(f *testing.F) {
 		m := fuzzManifest(name, path, language, testCommand, hasTestCommand, count)
 		input := fuzzInputs(name, path, language, testCommand, hasTestCommand, count)
 
-		out := renderFuzzedMakefile(t, m)
+		out := renderMakefile(t, m)
 		target := makefileTestTarget(t, out)
 
 		// An explicit non-empty command is user-authored text: it is rendered
@@ -200,23 +192,6 @@ func assertExplicitTestCommand(t *testing.T, target, testCommand, input string) 
 	if makeTestCommandRef.MatchString(structural) {
 		t.Fatalf("test target emitted a per-language MAKE_TEST_COMMAND loop despite test_command %q for input %+v:\n%s", testCommand, input, target)
 	}
-}
-
-// renderFuzzedMakefile renders makefile.tpl entirely in memory using the same
-// embedded template and quote helper as the production renderer.
-func renderFuzzedMakefile(t *testing.T, m *types.Manifest) string {
-	t.Helper()
-
-	tpl, err := template.New("makefile.tpl").Funcs(fuzzTemplateFuncs).ParseFS(templates, "makefile.tpl")
-	if err != nil {
-		t.Fatalf("parse embedded makefile.tpl: %v", err)
-	}
-
-	var buf bytes.Buffer
-	if err := tpl.Execute(&buf, m); err != nil {
-		t.Fatalf("execute embedded makefile.tpl for manifest %+v: %v", m, err)
-	}
-	return buf.String()
 }
 
 // fuzzInputs returns a compact, printable description of the failing input.

@@ -185,24 +185,160 @@ func TestMerge_MultiRegionConflictConservesBothSides(t *testing.T) {
 	}
 }
 
-// FuzzMergeIdentity asserts the four three-way-merge identity laws for
-// arbitrary inputs. These must hold regardless of text/binary classification
-// because they are decided by the byte-equality fast paths.
+// mergeFuzzSeed is a structured three-way merge case that exercises the
+// general (non-trivial) merge path and the observable contract it must obey.
+type mergeFuzzSeed struct {
+	name         string
+	base         []byte
+	ours, theirs []byte
+	wantStatus   Status
+	wantContains []string
+	wantContext  []string
+	checkMarkers bool
+}
+
+func assertMergeFuzzSeed(t testing.TB, seed mergeFuzzSeed) {
+	t.Helper()
+
+	got, status := Merge(seed.base, seed.ours, seed.theirs)
+	if status != seed.wantStatus {
+		t.Fatalf("seed %s: status = %v, want %v (output=%q)", seed.name, status, seed.wantStatus, got)
+	}
+	for _, want := range seed.wantContains {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Fatalf("seed %s: output missing %q: %q", seed.name, want, got)
+		}
+	}
+	for _, want := range seed.wantContext {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Fatalf("seed %s: output lost unchanged context %q: %q", seed.name, want, got)
+		}
+	}
+	if seed.checkMarkers {
+		assertConflictMarkers(t, got)
+	}
+}
+
+func assertConflictMarkers(t testing.TB, got []byte) {
+	t.Helper()
+
+	for _, marker := range []string{
+		"<<<<<<< " + OursLabel,
+		"=======",
+		">>>>>>> " + TheirsLabel,
+	} {
+		if !bytes.Contains(got, []byte(marker)) {
+			t.Fatalf("conflict output missing marker %q: %q", marker, got)
+		}
+	}
+}
+
+// assertDisjointEditInvariant checks the metamorphic disjoint-edit law over a
+// fixed base: a local insertion at the start and a template insertion at the
+// end must merge cleanly and retain both edits and untouched context. It also
+// checks that same-point insertions conflict while retaining both sides.
+func assertDisjointEditInvariant(t *testing.T) {
+	t.Helper()
+
+	base := []byte("context-one\ncontext-two\ncontext-three\n")
+	ours := append([]byte("local-start\n"), base...)
+	theirs := append(append([]byte{}, base...), []byte("template-end\n")...)
+
+	got, status := Merge(base, ours, theirs)
+	if status != Clean {
+		t.Fatalf("disjoint prefix/suffix edits: status = %v, want Clean (output=%q)", status, got)
+	}
+	for _, want := range []string{"local-start\n", "context-two\n", "template-end\n"} {
+		if !bytes.Contains(got, []byte(want)) {
+			t.Fatalf("disjoint merge lost %q: %q", want, got)
+		}
+	}
+
+	conflictOurs := []byte("context-one\nlocal-insert\ncontext-two\ncontext-three\n")
+	conflictTheirs := []byte("context-one\ntemplate-insert\ncontext-two\ncontext-three\n")
+	cgot, cstatus := Merge(base, conflictOurs, conflictTheirs)
+	if cstatus != Conflict {
+		t.Fatalf("same-point insertions: status = %v, want Conflict (output=%q)", cstatus, cgot)
+	}
+	assertConflictMarkers(t, cgot)
+	for _, want := range []string{"local-insert", "template-insert"} {
+		if !bytes.Contains(cgot, []byte(want)) {
+			t.Fatalf("conflict merge lost side %q: %q", want, cgot)
+		}
+	}
+}
+
+// FuzzMergeIdentity asserts three-way merge identity laws, general three-way
+// merge status/output invariants, and metamorphic disjoint-edit properties for
+// arbitrary inputs. The identity laws are decided by byte-equality fast paths;
+// the general call with all three fuzz arguments exercises changed regions, LCS
+// matching, and conflict resolution.
+//
+//nolint:cyclop // Fuzz oracle intentionally checks several independent properties.
 func FuzzMergeIdentity(f *testing.F) {
 	f.Add([]byte("a\n"), []byte("b\n"), []byte("c\n"))
 	f.Add([]byte(""), []byte("x"), []byte(""))
 	f.Add([]byte("x"), []byte("x"), []byte("y"))
 	f.Add([]byte{0, 1}, []byte{0}, []byte{1})
 
+	seeds := []mergeFuzzSeed{
+		{
+			name:         "disjoint edits over an LCS base",
+			base:         []byte("line1\nline2\nline3\nline4\nline5\n"),
+			ours:         []byte("line1\nline2-local\nline3\nline4\nline5\n"),
+			theirs:       []byte("line1\nline2\nline3\nline4-template\nline5\n"),
+			wantStatus:   Clean,
+			wantContains: []string{"line2-local", "line4-template"},
+			wantContext:  []string{"line1\n", "line3\n", "line5\n"},
+		},
+		{
+			name:         "overlapping edits conflict",
+			base:         []byte("a\nshared\nb\n"),
+			ours:         []byte("a\nshared-local\nb\n"),
+			theirs:       []byte("a\nshared-template\nb\n"),
+			wantStatus:   Conflict,
+			wantContains: []string{"shared-local", "shared-template"},
+			checkMarkers: true,
+		},
+	}
+	for _, seed := range seeds {
+		assertMergeFuzzSeed(f, seed)
+		f.Add(seed.base, seed.ours, seed.theirs)
+	}
+
 	f.Fuzz(func(t *testing.T, base, ours, theirs []byte) {
-		if got, _ := Merge(base, base, theirs); !bytes.Equal(got, theirs) {
-			t.Fatalf("Merge(b,b,t) = %q, want %q", got, theirs)
+		// Identity laws. They hold regardless of binary classification because
+		// they are decided by the byte-equality fast paths.
+		if got, status := Merge(base, base, theirs); status != Clean || !bytes.Equal(got, theirs) {
+			t.Fatalf("Merge(b,b,t) = (%q,%v), want (%q,Clean)", got, status, theirs)
 		}
-		if got, _ := Merge(base, ours, base); !bytes.Equal(got, ours) {
-			t.Fatalf("Merge(b,o,b) = %q, want %q", got, ours)
+		if got, status := Merge(base, ours, base); status != Clean || !bytes.Equal(got, ours) {
+			t.Fatalf("Merge(b,o,b) = (%q,%v), want (%q,Clean)", got, status, ours)
 		}
-		if got, _ := Merge(base, ours, ours); !bytes.Equal(got, ours) {
-			t.Fatalf("Merge(b,o,o) = %q, want %q", got, ours)
+		if got, status := Merge(base, ours, ours); status != Clean || !bytes.Equal(got, ours) {
+			t.Fatalf("Merge(b,o,o) = (%q,%v), want (%q,Clean)", got, status, ours)
 		}
+
+		got, status := Merge(base, ours, theirs)
+		rev, revStatus := Merge(base, theirs, ours)
+		if revStatus != status {
+			t.Fatalf("merge status is not symmetric: forward=%v reverse=%v (b=%q o=%q t=%q)", status, revStatus, base, ours, theirs)
+		}
+		switch status {
+		case Clean:
+			if !bytes.Equal(got, rev) {
+				t.Fatalf("clean merge is not symmetric: %q vs %q (b=%q o=%q t=%q)", got, rev, base, ours, theirs)
+			}
+		case Conflict:
+			assertConflictMarkers(t, got)
+		case NotText:
+			if got != nil || rev != nil {
+				t.Fatalf("NotText must yield nil output, got %q / %q", got, rev)
+			}
+		default:
+			t.Fatalf("invalid merge status %v (b=%q o=%q t=%q)", status, base, ours, theirs)
+		}
+
+		assertDisjointEditInvariant(t)
 	})
 }

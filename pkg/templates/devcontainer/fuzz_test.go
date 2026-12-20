@@ -6,21 +6,10 @@ package devcontainer
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"scbake/internal/types"
 	"strings"
 	"testing"
-	"text/template"
 )
-
-// fuzzTemplateFuncs mirrors the helpers registered by tasks.CreateTemplateTask.
-// The devcontainer template currently uses none of them, but parsing with the
-// same map keeps this target faithful to production rendering.
-var fuzzTemplateFuncs = template.FuncMap{
-	"quote": func(s string) string {
-		return fmt.Sprintf("%q", s)
-	},
-}
 
 // fuzzList splits the pipe-separated fields supplied to the fuzz target. Empty
 // input still yields one empty value so every project gets a field.
@@ -51,26 +40,11 @@ func fuzzProjects(count int, names, paths, languages string) []types.Project {
 	return projects
 }
 
-// renderDevcontainerJSON renders the embedded devcontainer template in memory
-// without touching the filesystem.
-func renderDevcontainerJSONInMemory(m *types.Manifest) ([]byte, error) {
-	tpl, err := template.New("devcontainer.json.tpl").
-		Funcs(fuzzTemplateFuncs).
-		ParseFS(templates, "devcontainer.json.tpl")
-	if err != nil {
-		return nil, fmt.Errorf("parse devcontainer.json.tpl: %w", err)
-	}
-
-	var buf bytes.Buffer
-	if err := tpl.Execute(&buf, m); err != nil {
-		return nil, fmt.Errorf("render devcontainer.json.tpl: %w", err)
-	}
-	return buf.Bytes(), nil
-}
-
 // FuzzDevcontainerJSON verifies that no project shape can break the rendered
 // devcontainer.json. It is a regression fuzzer for issue #153, where a U+00A0
-// non-breaking space made the generated file invalid JSON.
+// non-breaking space made the generated file invalid JSON. Rendering goes
+// through the existing production-path package helper (Handler.GetTasks +
+// CreateTemplateTask.Execute).
 func FuzzDevcontainerJSON(f *testing.F) {
 	f.Add(0, "", "", "")
 	f.Add(1, "api", "services/api", "go")
@@ -88,10 +62,7 @@ func FuzzDevcontainerJSON(f *testing.F) {
 	f.Fuzz(func(t *testing.T, count int, names, paths, languages string) {
 		m := &types.Manifest{Projects: fuzzProjects(count, names, paths, languages)}
 
-		out, err := renderDevcontainerJSONInMemory(m)
-		if err != nil {
-			t.Fatalf("render failed: %v", err)
-		}
+		out := renderDevcontainerJSON(t, m)
 
 		if bytes.Contains(out, []byte("\u00a0")) {
 			t.Fatalf("rendered devcontainer.json contains U+00A0 non-breaking space:\n%s", out)
