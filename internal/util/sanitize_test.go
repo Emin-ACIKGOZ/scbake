@@ -6,6 +6,7 @@ package util
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -189,5 +190,51 @@ func TestSanitizeErrorPreservesChain(t *testing.T) {
 
 	if SanitizeError(nil) != nil {
 		t.Errorf("SanitizeError(nil) = %v, want nil", SanitizeError(nil))
+	}
+}
+
+func TestValidateGoLocalModuleNamePureSegment(t *testing.T) {
+	// OS-independent literal validation: filepath.Base would treat backslash
+	// and colon as path syntax on Windows, so the pure helper must reject
+	// these segment characters on every platform.
+	reject := []string{
+		"", `a\b`, "a:b", "a/b", `a"b`, "a\nb", "a\tb", "a\rb",
+		"a\x00b", "a\x1bb", "a\x7fb", "a\xffb",
+		"café", "日本語", "foo.", "...", ".", "..", "-x", "-",
+		"con", "CON", "nul", "con.foo", "com1", "lpt9",
+		"foo~1", "foo~1.x", "a~1.b", "a~1.bc",
+		"go", "toolchain",
+		"a;b", "a*b", "a?b", "a[b]", "a{b}", "a|b", "a<b", "a>b",
+		"a'b", "a%20b", "a#b", "a@b", "a(b)", "a,b", "a=b", "a`b", "a$b", "a&b", "a!b",
+	}
+	for _, in := range reject {
+		err := ValidateGoLocalModuleName(in)
+		if err == nil {
+			t.Errorf("ValidateGoLocalModuleName(%q) = nil, want error on all OSes", in)
+			continue
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "invalid module name") {
+			t.Errorf("ValidateGoLocalModuleName(%q) error = %q; want invalid module name", in, msg)
+		}
+		for i := 0; i < len(msg); i++ {
+			c := msg[i]
+			if (c < 0x20 && c != '\n') || c == 0x7f {
+				t.Errorf("ValidateGoLocalModuleName(%q) error %q contains raw control byte 0x%02x", in, msg, c)
+				break
+			}
+		}
+	}
+
+	accept := []string{
+		"ap3", ".hidden", "a..b", "foo..bar", "a+b", "a~b", "foo-", "a-b", "a_b",
+		"123abc", "my-cool-app", "my.project_2", "con+foo", "com0",
+		"a.b~1", "a.~1", "..a", "foo~", "go.foo", "a++b",
+		"A_B", "Example.COM", "Go", "TOOLCHAIN", "k", "i",
+	}
+	for _, in := range accept {
+		if err := ValidateGoLocalModuleName(in); err != nil {
+			t.Errorf("ValidateGoLocalModuleName(%q) = %v, want nil on all OSes", in, err)
+		}
 	}
 }
