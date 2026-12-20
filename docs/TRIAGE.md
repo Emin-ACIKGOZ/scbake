@@ -67,6 +67,16 @@ it from public view and continue privately.
 "How do I…" questions belong in **GitHub Discussions**, not the issue tracker. The
 issue chooser links there. Close questions opened as issues and redirect.
 
+## Nightly fuzz failures
+
+The conditional nightly fuzz workflow does **not** automatically open or comment
+on public triage issues by default. Until a security-owner-approved policy
+enables a separate least-privilege triage job, failures are triaged manually from
+the job summary/logs, and security-sensitive findings must use private reporting
+as described in [SECURITY.md](../.github/SECURITY.md). Any future automated issue
+must be metadata-only and must not include raw failing inputs or exploit details.
+See [FUZZING.md](FUZZING.md) for the full deferred policy.
+
 ## Stale policy
 
 Issues with `needs-info` or `needs-repro` may be closed after ~30 days of no response,
@@ -76,4 +86,5 @@ with a comment explaining that they can be reopened with the requested informati
 
 - [SCOPE.md](SCOPE.md) — what belongs in core.
 - [COMMIT_MESSAGES.md](COMMIT_MESSAGES.md) — referencing issues from commits.
+- [FUZZING.md](FUZZING.md) — fuzzing targets and the conditional nightly program.
 - [../.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) — the forms that feed triage.

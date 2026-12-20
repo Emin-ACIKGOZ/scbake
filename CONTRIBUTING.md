@@ -27,6 +27,8 @@ What belongs in core, and what belongs in an extension, is defined in
   open a public issue for security problems.
 
 Triage labels and the review flow are described in [docs/TRIAGE.md](docs/TRIAGE.md).
+Fuzzing targets, the conditional nightly bounded-fuzz program, corpus policy, and
+defect escalation are described in [docs/FUZZING.md](docs/FUZZING.md).
 
 ## AI usage
 
@@ -75,6 +77,10 @@ Useful commands:
   ```
 - New behavior should include edge-case and failure-path coverage.
 - A regression test is expected for every bug fix.
+- PR CI remains seed-only and never runs `-fuzz`; see
+  [docs/FUZZING.md](docs/FUZZING.md) for the new high-value targets, the
+  conditional nightly bounded-fuzz workflow, cache/security policy, and local
+  fuzzing/crasher-replay commands.
 - Incidental Svelte integration tests use an offline fake npm. The real
   create-vite/npm smoke test is opt-in because it uses the network and the live
   registry:
