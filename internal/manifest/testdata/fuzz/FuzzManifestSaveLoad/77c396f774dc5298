@@ -1,0 +1,11 @@
+go test fuzz v1
+string("0")
+string("a")
+string("p")
+string("go")
+string("t")
+string("p")
+string("k")
+string("v")
+string("f")
+string("h")
