@@ -45,9 +45,10 @@ var newCmd = &cobra.Command{
 Language-specific templates must match the selected project language; an
 incompatible selection fails before the directory is created unless --force is
 set, in which case scbake prints a warning and continues.`,
-	Args: cobra.ExactArgs(1),
-	PreRunE: func(*cobra.Command, []string) error {
-		return types.ValidateConflictStrategy(newConflictStrategyFlag)
+	Args:         usageArgs(cobra.ExactArgs(1)),
+	SilenceUsage: true,
+	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		return wrapUsage(cmd, types.ValidateConflictStrategy(newConflictStrategyFlag))
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		projectName := args[0]
@@ -59,6 +60,9 @@ set, in which case scbake prints a warning and continues.`,
 			// deletion when another process is using the directory.
 			if dirCreated {
 				cleanupFailedProject(projectName)
+			}
+			if isSetFlagSyntaxError(err) {
+				return wrapUsage(cmd, err)
 			}
 			return err
 		}
@@ -395,7 +399,9 @@ func parseSetFlags(flags []string) (map[string]string, error) {
 	for _, kv := range flags {
 		parts := strings.SplitN(kv, "=", maxKeyValueParts)
 		if len(parts) != maxKeyValueParts || parts[0] == "" {
-			return nil, fmt.Errorf("invalid --set value %q: expected key=value", kv)
+			return nil, &setFlagSyntaxError{
+				err: fmt.Errorf("invalid --set value %q: expected key=value", kv),
+			}
 		}
 		setVars[parts[0]] = parts[1]
 	}
@@ -404,6 +410,7 @@ func parseSetFlags(flags []string) (map[string]string, error) {
 
 func init() {
 	// The rootCmd registration is handled in cmd/root.go init()
+	newCmd.SetFlagErrorFunc(usageFlagError)
 	newCmd.Flags().StringVar(&newLangFlag, "lang", "", "Language project pack to apply")
 	newCmd.Flags().StringSliceVar(&newWithFlag, "with", []string{}, "Tooling template(s) to apply")
 	newCmd.Flags().StringArrayVar(&newSetFlag, "set", []string{}, "Set template variable (key=value, can be repeated)")

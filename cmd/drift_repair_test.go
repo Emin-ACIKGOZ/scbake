@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-const driftRepairFixtureManifest = `scbake_version = "v1.0.0"
+const driftRepairFixtureManifest = `scbake_version = "v0.3.0"
 
 [[projects]]
 name = "demo"
@@ -46,7 +46,7 @@ func newDriftRepairProject(t *testing.T) string {
 	return root
 }
 
-const driftRepairMonorepoManifest = `scbake_version = "v1.0.0"
+const driftRepairMonorepoManifest = `scbake_version = "v0.3.0"
 
 [[projects]]
 name = "a"
@@ -509,7 +509,7 @@ func TestDriftRepairOverwriteClearsDrift(t *testing.T) {
 	}
 }
 
-const driftRepairLicenseManifest = `scbake_version = "v1.0.0"
+const driftRepairLicenseManifest = `scbake_version = "v0.3.0"
 
 [[projects]]
 name = "demo"

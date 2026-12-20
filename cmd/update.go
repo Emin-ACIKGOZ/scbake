@@ -45,9 +45,10 @@ source explicitly.
 Paths detached with 'scbake unmanage' stay unmanaged: update does not re-manage
 them, not even with --force. Re-manage one by running 'scbake apply --force'
 with the same language/template selection and path.`,
-	Args: cobra.MaximumNArgs(1),
-	PreRunE: func(*cobra.Command, []string) error {
-		return types.ValidateConflictStrategy(updateConflictStrategyFlag)
+	Args:         usageArgs(cobra.MaximumNArgs(1)),
+	SilenceUsage: true,
+	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		return wrapUsage(cmd, types.ValidateConflictStrategy(updateConflictStrategyFlag))
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		manifestPathArg := "."
@@ -96,6 +97,7 @@ with the same language/template selection and path.`,
 }
 
 func init() {
+	updateCmd.SetFlagErrorFunc(usageFlagError)
 	updateCmd.Flags().StringVar(
 		&updateConflictStrategyFlag,
 		"conflict-strategy",

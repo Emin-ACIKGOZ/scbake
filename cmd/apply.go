@@ -35,9 +35,10 @@ var applyCmd = &cobra.Command{
 Templates that declare supported languages are checked against the target
 project's languages before any task runs. An incompatible selection fails
 unless --force is set, in which case scbake prints a warning and continues.`,
-	Args: cobra.MaximumNArgs(1),
-	PreRunE: func(*cobra.Command, []string) error {
-		return types.ValidateConflictStrategy(conflictStrategyFlag)
+	Args:         usageArgs(cobra.MaximumNArgs(1)),
+	SilenceUsage: true,
+	PreRunE: func(cmd *cobra.Command, _ []string) error {
+		return wrapUsage(cmd, types.ValidateConflictStrategy(conflictStrategyFlag))
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Store the original argument for the manifest, which must be relative.
@@ -51,7 +52,7 @@ unless --force is set, in which case scbake prints a warning and continues.`,
 		// Parse --set key=value pairs
 		setVars, err := parseSetFlags(applySetFlag)
 		if err != nil {
-			return err
+			return wrapUsage(cmd, err)
 		}
 
 		// Reject --set keys not declared by any selected schema before running.
@@ -107,6 +108,7 @@ unless --force is set, in which case scbake prints a warning and continues.`,
 func init() {
 	// applyCmd is registered on rootCmd in root.go's init to keep all
 	// subcommand registration in one place.
+	applyCmd.SetFlagErrorFunc(usageFlagError)
 	applyCmd.PersistentFlags().StringVar(&langFlag, "lang", "", "Language pack")
 	applyCmd.PersistentFlags().StringSliceVar(&withFlag, "with", []string{}, "Tooling templates")
 	applyCmd.PersistentFlags().StringArrayVar(&applySetFlag, "set", []string{}, "Set template variable (key=value, can be repeated)")
