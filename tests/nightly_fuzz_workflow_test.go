@@ -24,6 +24,8 @@ var (
 	nightlyFuzzFuzzMinRe   = regexp.MustCompile(`-fuzzminimizetime=([^\s]+)`)
 	nightlyFuzzListTarget  = regexp.MustCompile(`-list\s+"\^\$\{target\}\$"`)
 	nightlyFuzzExactTarget = regexp.MustCompile(`grep\s+-Fxq\s+--\s+"\$target"`)
+	nightlyFuzzSetPlusRe   = regexp.MustCompile(`(?:^|[;&|[:space:]])set[[:space:]]+\+`)
+	nightlyFuzzSetORe      = regexp.MustCompile(`(?:^|[;&|[:space:]])set[[:space:]]+[+-]o[[:space:]]+(?:errexit|pipefail)\b`)
 )
 
 // TestNightlyFuzzWorkflowStaticPolicy is a static policy guard for issue #240:
@@ -240,12 +242,34 @@ func assertNightlyFuzzBoundedRunPolicy(t *testing.T, path string, lines []string
 	if hasKey(fuzzStep, "continue-on-error") {
 		t.Errorf("%s: fuzz step must not set continue-on-error", path)
 	}
+	if got := yamlScalar(t, fuzzStep, "shell"); got != "bash" {
+		t.Errorf("%s: fuzz step shell = %q, want bash so the harness runs under GitHub's Bash invocation", path, got)
+	}
 	run := yamlScalar(t, fuzzStep, "run")
-	if strings.Contains(yamlScalar(t, fuzzStep, "run"), "|| true") {
+	if strings.Contains(run, "|| true") {
 		t.Errorf("%s: fuzz step must not mask failures with || true", path)
 	}
-	if !strings.Contains(run, "set -uo pipefail") || strings.Contains(run, "set -e") {
-		t.Errorf("%s: fuzz step must use `set -uo pipefail` without `set -e` so per-target failures do not abandon summary/log collection", path)
+	script := extractRunScript(t, fuzzStep)
+	firstCommand := ""
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		firstCommand = trimmed
+		break
+	}
+	if firstCommand != "set -euo pipefail" {
+		t.Errorf("%s: fuzz step must start with explicit `set -euo pipefail` (after optional comments/blank lines), got %q", path, firstCommand)
+	}
+	for _, line := range strings.Split(script, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if nightlyFuzzSetPlusRe.MatchString(trimmed) || nightlyFuzzSetORe.MatchString(trimmed) {
+			t.Errorf("%s: fuzz step must not toggle errexit/pipefail globally: %q", path, trimmed)
+		}
 	}
 	for _, want := range []string{
 		"PIPESTATUS", "fuzz-summary.txt", "fuzz-logs", "GITHUB_STEP_SUMMARY",
@@ -583,16 +607,27 @@ func TestNightlyFuzzWorkflowScriptFailClosed(t *testing.T) { //nolint:cyclop // 
 		t.Fatal(err)
 	}
 
-	runScenario := func(t *testing.T, targets []string, extraEnv ...string) (string, string, error) {
+	type scenarioConfig struct {
+		targets             []string
+		extraEnv            []string
+		setup               func(t *testing.T, scenarioDir, stepSummary string)
+		verifyFiles         func(t *testing.T, scenarioDir string, out []byte)
+		skipSummaryRead     bool
+		skipStepSummaryRead bool
+	}
+	runScenarioConfig := func(t *testing.T, cfg scenarioConfig) (string, string, error) {
 		t.Helper()
 		scenarioDir := t.TempDir()
 		targetsPath := filepath.Join(scenarioDir, "targets.txt")
-		if err := os.WriteFile(targetsPath, []byte(strings.Join(targets, "\n")+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(targetsPath, []byte(strings.Join(cfg.targets, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		logPath := filepath.Join(scenarioDir, "go.log")
 		stepSummary := filepath.Join(scenarioDir, "step-summary.md")
-		cmd := exec.CommandContext(t.Context(), bash, scriptPath) //nolint:gosec // fixed test script path
+		if cfg.setup != nil {
+			cfg.setup(t, scenarioDir, stepSummary)
+		}
+		cmd := exec.CommandContext(t.Context(), bash, "--noprofile", "--norc", "-eo", "pipefail", scriptPath) //nolint:gosec // fixed test script path
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(),
 			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -601,24 +636,38 @@ func TestNightlyFuzzWorkflowScriptFailClosed(t *testing.T) { //nolint:cyclop // 
 			"STUB_TARGETS="+targetsPath,
 			"STUB_GO_LOG="+logPath,
 		)
-		cmd.Env = append(cmd.Env, extraEnv...)
+		cmd.Env = append(cmd.Env, cfg.extraEnv...)
 		out, runErr := cmd.CombinedOutput()
+		if cfg.verifyFiles != nil {
+			cfg.verifyFiles(t, scenarioDir, out)
+		}
+		var summary string
 		summaryData, err := os.ReadFile(filepath.Join(scenarioDir, "fuzz-summary.txt")) //nolint:gosec // test temp artifact
 		if err != nil {
-			t.Fatalf("read fuzz summary: %v\noutput:\n%s", err, out)
+			if !cfg.skipSummaryRead {
+				t.Fatalf("read fuzz summary: %v\noutput:\n%s", err, out)
+			}
+		} else {
+			summary = string(summaryData)
 		}
-		stepData, err := os.ReadFile(stepSummary) //nolint:gosec // test temp artifact
-		if err != nil {
-			t.Fatalf("read step summary: %v\noutput:\n%s", err, out)
+		if !cfg.skipStepSummaryRead {
+			stepData, err := os.ReadFile(stepSummary) //nolint:gosec // test temp artifact
+			if err != nil {
+				t.Fatalf("read step summary: %v\noutput:\n%s", err, out)
+			}
+			if !strings.Contains(string(stepData), "Nightly fuzz summary") {
+				t.Errorf("step summary missing summary heading:\n%s", stepData)
+			}
 		}
 		goLog, err := os.ReadFile(logPath) //nolint:gosec // test temp artifact
 		if err != nil {
 			t.Fatalf("read go stub log: %v\noutput:\n%s", err, out)
 		}
-		if !strings.Contains(string(stepData), "Nightly fuzz summary") {
-			t.Errorf("step summary missing summary heading:\n%s", stepData)
-		}
-		return string(summaryData), string(goLog), runErr
+		return summary, string(goLog), runErr
+	}
+	runScenario := func(t *testing.T, targets []string, extraEnv ...string) (string, string, error) {
+		t.Helper()
+		return runScenarioConfig(t, scenarioConfig{targets: targets, extraEnv: extraEnv})
 	}
 
 	t.Run("success runs every scheduled target and records summary", func(t *testing.T) {
@@ -645,13 +694,15 @@ func TestNightlyFuzzWorkflowScriptFailClosed(t *testing.T) { //nolint:cyclop // 
 		if !strings.Contains(summary, "FuzzSafePath|internal/util/fileutil|failed|1|") {
 			t.Errorf("failing target not recorded as failed:\n%s", summary)
 		}
-		for _, passed := range []string{
+		for _, want := range []string{
 			"FuzzSafePath|internal/util/fileutil|failed|1|",
 			"FuzzSafeArchiveEntryName|pkg/tasks|passed|0|",
+			"FuzzHashContentEOL|pkg/tasks|passed|0|",
+			"FuzzInsertXMLElement|pkg/tasks|passed|0|",
 			"FuzzGitignoreIgnoresInternalState|pkg/tasks|passed|0|",
 		} {
-			if !strings.Contains(summary, passed) {
-				t.Errorf("summary missing %q:\n%s", passed, summary)
+			if !strings.Contains(summary, want) {
+				t.Errorf("summary missing %q:\n%s", want, summary)
 			}
 		}
 		assertSummaryScheduledTargets(t, summary, "")
@@ -689,6 +740,72 @@ func TestNightlyFuzzWorkflowScriptFailClosed(t *testing.T) { //nolint:cyclop // 
 		}
 		if !strings.Contains(summary, "FuzzSafeArchiveEntryName|pkg/tasks|passed|0|") {
 			t.Errorf("compile/list failure aborted later targets:\n%s", summary)
+		}
+	})
+
+	t.Run("pre-existing log path records log-failed and continues", func(t *testing.T) {
+		summary, _, runErr := runScenarioConfig(t, scenarioConfig{
+			targets: allTargets,
+			setup: func(t *testing.T, scenarioDir, _ string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(scenarioDir, "fuzz-logs", "FuzzSafePath.log"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+			},
+		})
+		if runErr == nil {
+			t.Fatal("pre-existing log path scenario unexpectedly exited 0")
+		}
+		if !strings.Contains(summary, "FuzzSafePath|internal/util/fileutil|log-failed|1|") {
+			t.Errorf("log setup failure not recorded:\n%s", summary)
+		}
+		for _, passed := range []string{
+			"FuzzSafeArchiveEntryName|pkg/tasks|passed|0|",
+			"FuzzGitignoreIgnoresInternalState|pkg/tasks|passed|0|",
+		} {
+			if !strings.Contains(summary, passed) {
+				t.Errorf("pre-existing log path aborted later target %q:\n%s", passed, summary)
+			}
+		}
+		assertSummaryScheduledTargets(t, summary, "")
+	})
+
+	t.Run("unwritable step summary fails closed", func(t *testing.T) {
+		summary, _, runErr := runScenarioConfig(t, scenarioConfig{
+			targets: allTargets,
+			setup: func(t *testing.T, _, stepSummary string) {
+				t.Helper()
+				if err := os.MkdirAll(stepSummary, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			},
+			skipStepSummaryRead: true,
+		})
+		if runErr == nil {
+			t.Fatal("unwritable step summary scenario unexpectedly exited 0")
+		}
+		assertSummaryScheduledTargets(t, summary, "passed")
+	})
+
+	t.Run("late summary write failure fails closed", func(t *testing.T) {
+		_, _, runErr := runScenarioConfig(t, scenarioConfig{
+			targets:  allTargets,
+			extraEnv: []string{"STUB_BREAK_SUMMARY_AFTER_FIRST_RECORD=1"},
+			verifyFiles: func(t *testing.T, scenarioDir string, out []byte) {
+				t.Helper()
+				snapshot, err := os.ReadFile(filepath.Join(scenarioDir, "fuzz-summary.first-row.txt")) //nolint:gosec // test temp artifact
+				if err != nil {
+					t.Fatalf("read first-row snapshot: %v\noutput:\n%s", err, out)
+				}
+				if !strings.Contains(string(snapshot), "FuzzDetect_RoundTrip|internal/drift|passed|0|") {
+					t.Errorf("first summary row was not recorded before the failure:\n%s", snapshot)
+				}
+			},
+			skipSummaryRead:     true,
+			skipStepSummaryRead: true,
+		})
+		if runErr == nil {
+			t.Fatal("late summary write failure scenario unexpectedly exited 0")
 		}
 	})
 }
@@ -758,6 +875,12 @@ func extractRunScript(t *testing.T, step []string) string {
 const stubGoScript = `#!/usr/bin/env bash
 set -uo pipefail
 printf '%s\n' "$*" >> "${STUB_GO_LOG:?}"
+if [ -n "${STUB_BREAK_SUMMARY_AFTER_FIRST_RECORD:-}" ] && [ -f "${STUB_GO_LOG:?}.first-fuzz-done" ] && [ ! -f "${STUB_GO_LOG:?}.summary-broken" ]; then
+  cp "${RUNNER_TEMP:?}/fuzz-summary.txt" "${RUNNER_TEMP:?}/fuzz-summary.first-row.txt"
+  rm -f "${RUNNER_TEMP:?}/fuzz-summary.txt"
+  mkdir "${RUNNER_TEMP:?}/fuzz-summary.txt"
+  : > "${STUB_GO_LOG:?}.summary-broken"
+fi
 if [ "${1:-}" != "test" ]; then
   echo "unexpected go invocation: $*" >&2
   exit 2
@@ -807,6 +930,9 @@ for arg in "$@"; do
 done
 target="${target#^}"
 target="${target%$}"
+if [ -n "${STUB_BREAK_SUMMARY_AFTER_FIRST_RECORD:-}" ] && [ ! -f "${STUB_GO_LOG:?}.first-fuzz-done" ]; then
+  : > "${STUB_GO_LOG:?}.first-fuzz-done"
+fi
 if [ -n "${STUB_FAIL_TARGET:-}" ] && [ "$target" = "$STUB_FAIL_TARGET" ]; then
   printf 'stub failure for %s\n' "$target"
   exit 1

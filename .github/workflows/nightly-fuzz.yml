@@ -65,7 +65,10 @@ jobs:
         id: fuzz
         shell: bash
         run: |
-          set -uo pipefail
+          # Keep errexit active as a fail-closed backstop for unexpected/infra
+          # failures; expected per-target/list/compile failures are guarded
+          # below so every scheduled target is still attempted and recorded.
+          set -euo pipefail
 
           logs_dir="${RUNNER_TEMP}/fuzz-logs"
           summary="${RUNNER_TEMP}/fuzz-summary.txt"
@@ -215,8 +218,11 @@ jobs:
           for pkg in "${packages[@]}"; do
             safe_pkg="${pkg//\//_}"
             pkg_log="${logs_dir}/package-${safe_pkg}.list.log"
-            list_out="$(go test "./${pkg}" -list '^Fuzz' 2>"$pkg_log")"
-            list_rc=$?
+            if list_out="$(go test "./${pkg}" -list '^Fuzz' 2>"$pkg_log")"; then
+              list_rc=0
+            else
+              list_rc=$?
+            fi
             if [ "$list_rc" -ne 0 ]; then
               echo "::error::go test -list failed for package ${pkg} (rc=${list_rc}); see ${pkg_log}"
               record "-" "$pkg" "package-list-failed" "$list_rc"
@@ -278,12 +284,25 @@ jobs:
             target="${entry##* }"
             log="${logs_dir}/${target}.log"
             list_log="${logs_dir}/${target}.list.log"
-            : > "$log"
+            if ! : > "$log"; then
+              echo "::error::Log setup failed for ${pkg} ${target}"
+              record "$target" "$pkg" "log-failed" 1
+              fail
+              continue
+            fi
 
-            listed_target="$(go test "./${pkg}" -list "^${target}$" 2>"$list_log")"
-            list_rc=$?
+            if listed_target="$(go test "./${pkg}" -list "^${target}$" 2>"$list_log")"; then
+              list_rc=0
+            else
+              list_rc=$?
+            fi
             if [ -s "$list_log" ]; then
-              cat "$list_log" >> "$log"
+              if ! cat "$list_log" >> "$log"; then
+                echo "::error::Log write failed for ${pkg} ${target}"
+                record "$target" "$pkg" "log-failed" 1
+                fail
+                continue
+              fi
             fi
             if [ "$list_rc" -ne 0 ]; then
               echo "::error::List/compile failed for ${pkg} ${target} (rc=${list_rc})"
@@ -299,12 +318,15 @@ jobs:
             fi
 
             echo "::group::Fuzz ${pkg} ${target}"
-            go test "./${pkg}" -run '^$' -fuzz "^${target}$" \
+            if go test "./${pkg}" -run '^$' -fuzz "^${target}$" \
               -fuzztime=30s -fuzzminimizetime=15s -timeout=180s \
-              2>&1 | tee -a "$log"
-            pipe_status=("${PIPESTATUS[@]}")
-            fuzz_rc="${pipe_status[0]}"
-            tee_rc="${pipe_status[1]:-0}"
+              2>&1 | tee -a "$log"; then
+              pipe_status=("${PIPESTATUS[@]}")
+            else
+              pipe_status=("${PIPESTATUS[@]}")
+            fi
+            fuzz_rc="${pipe_status[0]:-1}"
+            tee_rc="${pipe_status[1]:-1}"
             echo "::endgroup::"
             if [ "$fuzz_rc" -ne 0 ]; then
               echo "::error::Fuzz target ${target} in ${pkg} failed (rc=${fuzz_rc})"

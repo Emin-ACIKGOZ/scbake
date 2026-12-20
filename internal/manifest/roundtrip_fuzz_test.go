@@ -57,6 +57,19 @@ func FuzzManifestSaveLoad(f *testing.F) { //nolint:cyclop // target fixture and 
 		defer clearFuzzManifestState(manifestPath)
 
 		ver = fuzzTOMLSafe(ver)
+		// Load enforces the strict schema-version allowlist and defaults empty
+		// to DefaultSbakeVersion. This target checks Save/Load round-trips over
+		// accepted version spellings; invalid-version rejection is covered by
+		// deterministic version tests and the committed regression seed.
+		validVersions := []string{""}
+		for _, v := range supportedSchemaVersions {
+			validVersions = append(validVersions, v, strings.TrimPrefix(v, "v"))
+		}
+		index := 0
+		for i := 0; i < len(ver); i++ {
+			index = (index*31 + int(ver[i])) % len(validVersions)
+		}
+		ver = validVersions[index]
 		if ver == "" {
 			ver = DefaultSbakeVersion
 		}
@@ -100,6 +113,56 @@ func FuzzManifestSaveLoad(f *testing.F) { //nolint:cyclop // target fixture and 
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestManifestSaveLoad_SupportedSchemaVersions(t *testing.T) { //nolint:cyclop // version matrix assertions are intentionally explicit
+	versions := []string{""}
+	for _, v := range supportedSchemaVersions {
+		versions = append(versions, v, strings.TrimPrefix(v, "v"))
+	}
+	for _, version := range versions {
+		name := version
+		wantVersion := version
+		if version == "" {
+			name = "empty defaults"
+			wantVersion = DefaultSbakeVersion
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			want := &types.Manifest{
+				SbakeVersion: version,
+				Projects:     []types.Project{{Name: "api", Path: "services/api", Language: "go", Templates: []string{"license"}}},
+				Templates:    []types.Template{{Name: "license", Path: "LICENSE"}},
+				Metadata:     map[string]string{"k": "v"},
+				ManagedFiles: map[string]string{"LICENSE": "abc"},
+			}
+			if err := Save(want, root); err != nil {
+				t.Fatalf("Save with schema version %q failed: %v", version, err)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Name() != fileutil.ManifestFileName {
+				t.Fatalf("successful Save left unexpected root entries: %v", entries)
+			}
+			got, gotRoot, err := Load(root)
+			if err != nil {
+				t.Fatalf("Load after Save with schema version %q failed: %v", version, err)
+			}
+			if gotRoot != root {
+				t.Fatalf("Load root = %q, want %q", gotRoot, root)
+			}
+			if got.SbakeVersion != wantVersion {
+				t.Fatalf("Load SbakeVersion = %q, want %q (raw spelling preserved; empty defaulted)", got.SbakeVersion, wantVersion)
+			}
+			expected := *want
+			expected.SbakeVersion = wantVersion
+			if err := checkFuzzManifestRoundTrip(&expected, got); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestManifestSaveLoadNegativeControl(t *testing.T) {
