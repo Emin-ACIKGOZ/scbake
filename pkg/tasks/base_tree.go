@@ -136,5 +136,5 @@ func ReadBaseShadow(root, ledgerKey string) ([]byte, error) {
 	if err := validateCommittedBaseTree(root, ledgerKey); err != nil {
 		return nil, err
 	}
-	return fileutil.SafeReadFile(root, BaseShadowRelPath(ledgerKey))
+	return fileutil.SafeReadFileLimit(root, BaseShadowRelPath(ledgerKey), fileutil.MaxInputBytes)
 }

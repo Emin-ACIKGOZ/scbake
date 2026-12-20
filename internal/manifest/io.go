@@ -167,26 +167,13 @@ func LoadWithOptions(startPath string, opts DiscoveryOptions) (*types.Manifest, 
 	}
 
 	// Try to read the file at the discovered root
-	data, err := fileutil.SafeReadFile(rootPath, fileutil.ManifestFileName)
 	manifestPath, _ := fileutil.SafePath(rootPath, fileutil.ManifestFileName)
+	data, absent, err := readManifestFile(rootPath, manifestPath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			// File doesn't exist, return a new one. Record the absence so a
-			// manifest created by another process before Save is a conflict.
-			if manifestPath != "" {
-				modTimesLock.Lock()
-				manifestStates[manifestPath] = manifestFingerprint{absent: true}
-				modTimesLock.Unlock()
-			}
-			m := &types.Manifest{
-				SbakeVersion: DefaultSbakeVersion,
-				Projects:     []types.Project{},
-				Templates:    []types.Template{},
-			}
-			return m, rootPath, nil
-		}
-		// Some other error
 		return nil, "", err
+	}
+	if absent {
+		return newAbsentManifest(manifestPath), rootPath, nil
 	}
 
 	var m types.Manifest
@@ -222,6 +209,40 @@ func LoadWithOptions(startPath string, opts DiscoveryOptions) (*types.Manifest, 
 	}
 
 	return &m, rootPath, nil
+}
+
+// readManifestFile reads scbake.toml with the documented input cap. The bool
+// reports a missing manifest (the first-run case); cap violations are wrapped
+// with the quoted path and sanitized detail, and other read errors pass through
+// unchanged.
+func readManifestFile(rootPath, manifestPath string) ([]byte, bool, error) {
+	data, err := fileutil.SafeReadFileLimit(rootPath, fileutil.ManifestFileName, fileutil.MaxInputBytes)
+	switch {
+	case err == nil:
+		return data, false, nil
+	case errors.Is(err, fileutil.ErrFileTooLarge):
+		return nil, false, fmt.Errorf("failed to read manifest %q: %w", manifestPath, util.SanitizeError(err))
+	case os.IsNotExist(err):
+		return nil, true, nil
+	default:
+		return nil, false, err
+	}
+}
+
+// newAbsentManifest records the absent-manifest state so a manifest created by
+// another process before Save is a conflict, and returns the empty default
+// manifest.
+func newAbsentManifest(manifestPath string) *types.Manifest {
+	if manifestPath != "" {
+		modTimesLock.Lock()
+		manifestStates[manifestPath] = manifestFingerprint{absent: true}
+		modTimesLock.Unlock()
+	}
+	return &types.Manifest{
+		SbakeVersion: DefaultSbakeVersion,
+		Projects:     []types.Project{},
+		Templates:    []types.Template{},
+	}
 }
 
 // normalizeRecordedPaths rebases absolute project and template paths that
