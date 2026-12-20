@@ -586,8 +586,14 @@ missing or stale merge base, or a file scbake did not previously manage) or when
 
 The Go language pack consumes `module_path` (new modules only; an existing
 module path is never rewritten — a differing explicit value is an error) and
-`go_version` (new modules and explicitly updated ones). Existing `go.mod`
-tokens are compared after unquoting a double-quoted path; a backtick-quoted
+`go_version` (new modules and explicitly updated ones). Default module names
+derived from the target directory are validated at plan time against the
+supported Go toolchain's local module-name grammar (single-segment
+`CheckImportPath` semantics plus the reserved `go` and `toolchain` names), so
+an invalid default name fails before tasks are planned. Explicit `module_path`
+values stay verbatim after only leading-dash and whitespace rejection; Go
+remains authoritative for their full syntax when `go mod init` runs. Existing
+`go.mod` tokens are compared after unquoting a double-quoted path; a backtick-quoted
 directive is invalid `go.mod` and is rejected. An explicit version is also
 passed to `go mod tidy -go=<version>`, so on that run a request lower than a
 dependency's effective Go requirement fails the run instead of leaving `go.mod`

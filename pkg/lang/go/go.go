@@ -168,10 +168,11 @@ func appendTidyTask(plan []types.Task, seq *types.PrioritySequence, desc string,
 	return plan, nil
 }
 
-// moduleNameFor returns the explicit module_path when set, otherwise the
-// sanitized directory name. Go remains authoritative for module-path grammar;
-// only flag-like and whitespace values are rejected here so the error is clear
-// and raised at plan time instead of after `go mod init` runs.
+// moduleNameFor returns the explicit module_path verbatim when set, otherwise
+// a sanitized directory name validated at plan time against the local Go
+// module grammar. Explicit values remain Go-authoritative: only flag-like and
+// whitespace values are rejected here so the error is clear and raised at
+// plan time instead of after `go mod init` runs.
 func moduleNameFor(targetPath string, vars map[string]string) (string, error) {
 	explicit := vars["module_path"]
 	if explicit == "" {
@@ -179,7 +180,14 @@ func moduleNameFor(targetPath string, vars map[string]string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return util.SanitizeModuleName(target)
+		name, err := util.SanitizeModuleName(target)
+		if err != nil {
+			return "", err
+		}
+		if err := util.ValidateGoLocalModuleName(name); err != nil {
+			return "", err
+		}
+		return name, nil
 	}
 
 	if strings.HasPrefix(explicit, "-") {
