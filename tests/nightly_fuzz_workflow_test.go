@@ -390,7 +390,6 @@ func assertNightlyFuzzTargetAllowlist(t *testing.T, root, path string, lines []s
 		"internal/schema FuzzSchemaVariableValidation",
 		"internal/util/fileutil FuzzExtractTarGz",
 		"pkg/tasks FuzzContentAlreadyPresentIdempotency",
-		"pkg/tasks FuzzValidateXML",
 		"pkg/tasks FuzzContainsNormalizedXML",
 		"pkg/templates/compliance FuzzDependabotUpdates",
 		"pkg/templates/devcontainer FuzzDevcontainerJSON",

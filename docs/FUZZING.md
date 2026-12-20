@@ -68,16 +68,16 @@ workflow allowlist so the completeness gate remains fail-closed:
 - `internal/schema FuzzSchemaVariableValidation`
 - `internal/util/fileutil FuzzExtractTarGz`
 - `pkg/tasks FuzzContentAlreadyPresentIdempotency`
-- `pkg/tasks FuzzValidateXML`
 - `pkg/tasks FuzzContainsNormalizedXML`
 - `pkg/templates/compliance FuzzDependabotUpdates`
 - `pkg/templates/devcontainer FuzzDevcontainerJSON`
 - `pkg/templates/makefile FuzzMakefileTestTarget`
 
 The template targets stay deferred per the issue #240 decision unless the
-decision is amended. Weak/tautological or otherwise unproven targets are deferred
-pending the separate `#241` oracle work and a bounded 30s audit or explicit owner
-waiver for named targets.
+decision is amended. Remaining weak/tautological or otherwise unproven targets
+stay deferred pending a bounded 30s audit or explicit owner waiver; the separate
+`#241` oracle rework has merged, and its deleted `FuzzValidateXML` is no longer
+part of the allowlist.
 
 ### Blocked / separate workstreams
 
