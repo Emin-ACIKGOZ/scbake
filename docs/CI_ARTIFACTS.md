@@ -15,6 +15,15 @@ SBOM, cosign signature, and provenance. See
 | `Coverage gate` | `coverage` | `coverage.out`, the Go coverage profile |
 | `Build (<os>/<arch>)` | `scbake-<os>-<arch>` | `scbake-<os>-<arch>` (`scbake-windows-<arch>.exe` on Windows) |
 
+Fuzzing failures are handled differently. The conditional nightly fuzz
+workflow ([docs/FUZZING.md](FUZZING.md)) does **not** upload failure artifacts or
+open public triage issues by default; its failure artifacts/triage automation is
+deferred pending security-owner policy approval under
+[`.github/SECURITY.md`](../.github/SECURITY.md). If a future policy enables that
+automation, it must use a separate least-privilege triage job with metadata-only
+public issues and must never include raw failing inputs or exploit details in
+public issue bodies.
+
 The build matrix is Linux, macOS, and Windows on amd64 and arm64: six
 artifacts. The binaries are test artifacts, not release binaries.
 
