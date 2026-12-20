@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"scbake/internal/types"
+	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
 )
 
@@ -68,12 +69,14 @@ type xmlInsertPlan struct {
 // wrapped message keeps the historic "XML file not found: <path>" text.
 var errXMLFileNotFound = errors.New("XML file not found")
 
-// prepareInsert performs every read-only check an insertion makes: target path
-// safety, element path syntax, XML well-formedness of the file and the snippet,
-// and whether the snippet is already present or the insertion point exists. It
-// returns the plan and never tracks or writes; it is shared by Validate and
-// Execute so the preview reports the real decision.
-func (t *InsertXMLTask) prepareInsert(tc types.TaskContext) (xmlInsertPlan, error) {
+// prepareInsertWithLimit performs every read-only check an insertion makes:
+// target path safety, element path syntax, XML well-formedness of the file and
+// the snippet, and whether the snippet is already present or the insertion
+// point exists. It returns the plan and never tracks or writes; it is shared by
+// Validate and Execute so the preview reports the real decision. maxBytes is
+// the input cap; production callers pass fileutil.MaxInputBytes and tests use
+// small caps without changing the exported task layout.
+func (t *InsertXMLTask) prepareInsertWithLimit(tc types.TaskContext, maxBytes int64) (xmlInsertPlan, error) {
 	absPath, err := t.validatePath(tc.TargetPath)
 	if err != nil {
 		plan, handled, deferredErr := t.deferredInsertPlan(tc, absPath, err)
@@ -87,7 +90,7 @@ func (t *InsertXMLTask) prepareInsert(tc types.TaskContext) (xmlInsertPlan, erro
 		return xmlInsertPlan{}, err
 	}
 
-	contentStr, err := t.readAndValidateXML(tc.TargetPath)
+	contentStr, err := t.readAndValidateXMLWithLimit(tc.TargetPath, maxBytes)
 	if err != nil {
 		return xmlInsertPlan{}, err
 	}
@@ -129,15 +132,27 @@ func (t *InsertXMLTask) deferredInsertPlan(
 // Validate checks the target path, element path, file content, and insertion
 // point without tracking or writing.
 func (t *InsertXMLTask) Validate(tc types.TaskContext) error {
+	return t.validateWithLimit(tc, fileutil.MaxInputBytes)
+}
+
+// validateWithLimit is the shared Validate implementation with an explicit
+// input cap for package tests.
+func (t *InsertXMLTask) validateWithLimit(tc types.TaskContext, maxBytes int64) error {
 	t.emitBuildFileWarning()
-	_, err := t.prepareInsert(tc)
+	_, err := t.prepareInsertWithLimit(tc, maxBytes)
 	return err
 }
 
 // Execute performs the XML insertion with safety checks and transaction tracking.
 func (t *InsertXMLTask) Execute(tc types.TaskContext) error {
+	return t.executeWithLimit(tc, fileutil.MaxInputBytes)
+}
+
+// executeWithLimit is the shared Execute implementation with an explicit input
+// cap for package tests.
+func (t *InsertXMLTask) executeWithLimit(tc types.TaskContext, maxBytes int64) error {
 	t.emitBuildFileWarning()
-	plan, err := t.prepareInsert(tc)
+	plan, err := t.prepareInsertWithLimit(tc, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -221,11 +236,14 @@ func (t *InsertXMLTask) validatePath(targetPath string) (string, error) {
 	return absPath, nil
 }
 
-func (t *InsertXMLTask) readAndValidateXML(targetPath string) (string, error) {
-	// The path is validated by validatePath() and SafeReadFile re-checks
+func (t *InsertXMLTask) readAndValidateXMLWithLimit(targetPath string, maxBytes int64) (string, error) {
+	// The path is validated by validatePath() and SafeReadFileLimit re-checks
 	// containment, opening the final component with O_NOFOLLOW.
-	content, err := fileutil.SafeReadFile(targetPath, t.FilePath)
+	content, err := fileutil.SafeReadFileLimit(targetPath, t.FilePath, maxBytes)
 	if err != nil {
+		if errors.Is(err, fileutil.ErrFileTooLarge) {
+			return "", fmt.Errorf("failed to read XML file %q: %w", t.FilePath, util.SanitizeError(err))
+		}
 		return "", fmt.Errorf("failed to read XML file %s: %w", t.FilePath, err)
 	}
 
