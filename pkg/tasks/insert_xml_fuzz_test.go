@@ -11,36 +11,88 @@ import (
 	"testing"
 )
 
-// FuzzValidateXML tests XML validation with random inputs
-func FuzzValidateXML(f *testing.F) {
-	f.Add(`<root/>`)
-	f.Add(`<root><child/></root>`)
-	f.Add(`<root attr="value"><child/></root>`)
-	f.Add(`<?xml version="1.0"?><root/>`)
-	f.Add(`<root><unclosed>`)
-	f.Add(`invalid xml`)
-
-	f.Fuzz(func(_ *testing.T, xml string) {
-		// Should not panic on any input
-		err := validateXML(xml)
-		// Error or not, we shouldn't panic
-		_ = err
-	})
+// containsXMLSeed is a concrete snippet-detection expectation. Blank-line
+// insertion/removal semantics are intentionally not asserted here: that is a
+// separate XML whitespace defect/contract workstream tracked outside #241.
+type containsXMLSeed struct {
+	file, snippet string
+	want          bool
 }
 
-// FuzzContainsNormalizedXML tests snippet detection with random inputs
-func FuzzContainsNormalizedXML(f *testing.F) {
-	f.Add(`<root><child/></root>`, `<child/>`)
-	f.Add(`<a><b><c/></b></a>`, `<b><c/></b>`)
-	f.Add(`line1
-line2
-line3`, `line2`)
+// padLineEdges adds only leading/trailing spaces and tabs to non-empty lines
+// so the metamorphic oracle can check that line-edge whitespace is ignored.
+func padLineEdges(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = "\t " + line + " \t"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
-	f.Fuzz(func(_ *testing.T, fileContent, snippet string) {
-		// Should not panic on any input
+// FuzzContainsNormalizedXML tests snippet detection with random inputs. It
+// checks concrete true/false seeds plus deterministic, line-edge whitespace,
+// CRLF, and prefix/suffix metamorphic properties without mirroring the
+// implementation's line scan. Blank-line insertion/removal behavior is not
+// asserted or changed here; it belongs to the separate XML whitespace defect
+// workstream (/tmp/opencode/debates/defect-xml-whitespace/frame.md).
+//
+//nolint:cyclop // Fuzz oracle intentionally checks several independent properties.
+func FuzzContainsNormalizedXML(f *testing.F) {
+	seeds := []containsXMLSeed{
+		// Expected true.
+		{file: `<root/>`, snippet: `<root/>`, want: true},
+		{file: "<root>\n  <child/>\n</root>", snippet: "<root>\n<child/>\n</root>", want: true},
+		{file: "<root>\r\n  <child/>\r\n</root>\r\n", snippet: "<root>\n<child/>\n</root>", want: true},
+		{file: "<root>\n<child/>\n</root>", snippet: "<root>\n<child/>", want: true},
+		{file: "line1\nline2\nline3", snippet: "line2", want: true},
+		// Expected false.
+		{file: `<root/>`, snippet: "", want: false},
+		{file: `<root/>`, snippet: "  \t\n ", want: false},
+		{file: "some-extra-content", snippet: "content", want: false},
+		{file: "<root><child1/></root>", snippet: "<root><child2/></root>", want: false},
+		{file: `<root/>`, snippet: `<other/>`, want: false},
+		{file: "line1\nline2\nline3", snippet: "line2\nline4", want: false},
+	}
+	for _, seed := range seeds {
+		if got := containsNormalizedXML(seed.file, seed.snippet); got != seed.want {
+			f.Fatalf("containsNormalizedXML(%q, %q) = %v, want %v", seed.file, seed.snippet, got, seed.want)
+		}
+		f.Add(seed.file, seed.snippet)
+	}
+
+	f.Fuzz(func(t *testing.T, fileContent, snippet string) {
 		result := containsNormalizedXML(fileContent, snippet)
-		// Verify result is boolean
-		_ = result
+		if again := containsNormalizedXML(fileContent, snippet); again != result {
+			t.Fatalf("containsNormalizedXML is not deterministic: (%q,%q) = %v then %v",
+				fileContent, snippet, result, again)
+		}
+		if strings.TrimSpace(snippet) == "" && result {
+			t.Fatalf("empty or whitespace-only snippet matched: file=%q snippet=%q", fileContent, snippet)
+		}
+
+		// Metamorphic: adding line-edge spaces/tabs to both inputs and CRLF
+		// normalization must not change the result.
+		if got := containsNormalizedXML(padLineEdges(fileContent), padLineEdges(snippet)); got != result {
+			t.Fatalf("line-edge whitespace changed result: file=%q snippet=%q orig=%v padded=%v",
+				fileContent, snippet, result, got)
+		}
+		lfFile := strings.ReplaceAll(fileContent, "\r\n", "\n")
+		lfSnippet := strings.ReplaceAll(snippet, "\r\n", "\n")
+		if got := containsNormalizedXML(lfFile, lfSnippet); got != result {
+			t.Fatalf("CRLF normalization changed result: file=%q snippet=%q orig=%v lf=%v",
+				fileContent, snippet, result, got)
+		}
+
+		// Metamorphic: a true non-whitespace match must remain true after
+		// adding unrelated prefix/suffix lines to the file.
+		if result && strings.TrimSpace(snippet) != "" {
+			augmented := "__unrelated_prefix__\n" + fileContent + "\n__unrelated_suffix__"
+			if !containsNormalizedXML(augmented, snippet) {
+				t.Fatalf("adding unrelated lines lost a true match: file=%q snippet=%q", fileContent, snippet)
+			}
+		}
 	})
 }
 
@@ -160,6 +212,8 @@ func TestValidateXMLEdgeCases(t *testing.T) {
 		{"valid with declaration", "<?xml version='1.0'?><root/>", false},
 		{"valid with cdata", "<root><![CDATA[content]]></root>", false},
 		{"valid with comment", "<root><!-- comment --></root>", false},
+		{"nested child self-closing", "<root><child/></root>", false},
+		{"attribute with nested child", `<root attr="value"><child/></root>`, false},
 		{"unclosed tag", "<root>", true},
 		{"mismatched closing", "<root></other>", true},
 		{"invalid attribute", "<root attr=>", true},
