@@ -244,6 +244,7 @@ func TestLoad_RejectsMalformedSchemaVersions(t *testing.T) { //nolint:cyclop // 
 		name    string
 		version string
 	}{
+		{name: "single digit", version: "0"},
 		{name: "partial", version: "v0.3"},
 		{name: "bogus", version: "bogus"},
 		{name: "uppercase V", version: "V0.3.0"},

@@ -38,7 +38,7 @@ missing, duplicate, or unclassified targets fail the job.
 | :-- | :-- | :-- | :-- |
 | `FuzzSafePath` | `internal/util/fileutil/safepath_fuzz_test.go` | Temp fixture base/outside roots; arbitrary target string. A successful result is absolute, clean, lexically at/inside the base, and symlink-resolved at/inside the resolved base. Traversal, foreign absolute paths, and escaping symlinks are rejected; negative controls and an oracle-mutation guard prove the checks can fail. | `baseDir` equality is allowed for `""` and `"."` per the current production contract; it is not asserted to be a strict child. Symlink fixtures are guarded for platforms where creation is unavailable. |
 | `FuzzSanitize` | `internal/util/sanitize_fuzz_test.go` | Output is valid UTF-8 with no raw C0/DEL/C1 controls (including C1 `U+009B`) or documented bidi/line controls (`U+061C`, `U+200E`–`U+200F`, `U+2028`–`U+202E`, `U+2066`–`U+2069`); invalid UTF-8 bytes are escaped as `\xNN`; ordinary text (including zero-width joiner `U+200D`) is preserved; `Sanitize(Sanitize(s)) == Sanitize(s)`. | Does not widen to all Unicode `Cf`. `FuzzSanitizeModuleName` is intentionally excluded (see below). |
-| `FuzzManifestSaveLoad` | `internal/manifest/roundtrip_fuzz_test.go` | Valid UTF-8/TOML-safe generated `Projects`, `Templates`, `Metadata`, and `ManagedFiles` survive `Save`/`Load`; success leaves only `scbake.toml` (no temp leftovers); failed saves (invalid UTF-8 and failed rename after temp creation) publish no partial manifest and remove the temp; unique temp root per iteration and cleanup of the fixture's package-global `manifestStates` entry. | Relative fields are generated so documented relative-path normalization is a no-op; negative controls pin failure cleanup. |
+| `FuzzManifestSaveLoad` | `internal/manifest/roundtrip_fuzz_test.go` | Valid UTF-8/TOML-safe generated `Projects`, `Templates`, `Metadata`, and `ManagedFiles` survive `Save`/`Load`; success leaves only `scbake.toml` (no temp leftovers); failed saves (invalid UTF-8 and failed rename after temp creation) publish no partial manifest and remove the temp; unique temp root per iteration and cleanup of the fixture's package-global `manifestStates` entry. | Generated `scbake_version` is deterministically mapped into the accepted Load domain: empty (defaulted to `DefaultSbakeVersion`), each supported allowlist version, and each unprefixed spelling. Invalid or unlisted versions are still rejected by `Load` and covered by deterministic `version_test.go` tests; the committed `ver="0"` seed `testdata/fuzz/FuzzManifestSaveLoad/77c396f774dc5298` pins the oracle regression. Relative fields are generated so documented relative-path normalization is a no-op; negative controls pin failure cleanup. |
 | `FuzzFindProjectRoot` | `internal/manifest/findroot_fuzz_test.go` | Arbitrary input is mapped lexically under bounded temp fixtures (never raw host-relative input). Result is absolute, clean, deterministic, honors manifest-in-start preference, `.git` boundary fallback, markerless ancestor rejection, and explicit `AllowAncestorSearch` opt-in. | Does not fuzz arbitrary host directories; markerless assertions skip only when the temp fixture is itself under a host project marker. |
 | `FuzzTransactionJournalBytes` | `internal/filesystem/transaction/journal_fuzz_test.go` | Raw bytes bounded to 64 KiB written to a temp `journal.jsonl`. Parsed journals have v1/v2 version, header PID > 0, known create/backup ops, and v2 committed state tied to the regular marker. Negative controls reject invalid JSON/unsupported version/header PID <= 0/unknown op/terminated bad lines, honor v1 record commit vs v2 marker commit, and verify the torn-final-unterminated-invalid-JSON exception. | Matches the current contract for blank leading lines (skipped) and PID validation (only the header PID is validated; entry-level PID fields are not rejected). |
 | `FuzzResolveCacheEntry` | `internal/templateregistry/resolver_fuzz_test.go` | Temp cache with explicit trusted `RegistryPolicy` fixture (pinned, configured source/version). A non-empty result is an existing regular non-directory file strictly inside `<cacheDir>/<registry>/<template>` lexically and after symlink resolution, with the expected registry/version and an identity of exactly 64 hexadecimal characters (`[0-9a-fA-F]`). Negative controls cover malformed length-64 non-hex identities, unconfigured/nil policies, missing/invalid pins, tampered trees, missing manifests, symlink escape, and a separate unit test that public `ResolveCacheEntry` fails closed for a non-default cache root with isolated HOME/XDG/config env. | Never reads host config or the default cache in the fuzz loop; uses `ResolveCacheEntryWithPoliciesAndProvenance` for explicit policies. |
@@ -118,12 +118,20 @@ one Linux-only (`ubuntu-latest`) job:
   workflow does **not** abort before fuzzing: it continues through the bounded
   fuzz loop for every scheduled target, collecting per-target results, and exits
   nonzero only after the continue-all collection completes.
-- **Failure visibility:** the loop records a
-  `target|pkg|status|rc|timestamp` line after every target, tees per-target logs
-  into `$RUNNER_TEMP/fuzz-logs`, continues to later targets after a failure so
-  one failure cannot hide later coverage, writes the summary to the job and step
-  summary on exit, and exits nonzero if any target or completeness check failed.
-  There is no `continue-on-error`/`|| true` masking on the fuzz invocation.
+- **Failure visibility:** the step starts with explicit `set -euo pipefail`
+  (matching GitHub's Bash invocation) as the fail-closed backstop for unexpected
+  or infrastructure failures. Expected per-target failure points — package and
+  target `go test -list` discovery, per-target log setup/append, and the fuzz
+  `go test | tee` pipeline with explicit `PIPESTATUS` capture — are guarded so
+  the loop records a `target|pkg|status|rc|timestamp` line after every target,
+  tees per-target logs into `$RUNNER_TEMP/fuzz-logs`, continues to later targets
+  after a failure so one failure cannot hide later coverage, writes the summary
+  to the job and step summary on exit, and exits nonzero if any target or
+  completeness check failed. Unexpected failures outside those guarded points
+  (including summary, step-summary, and record writes) are not masked and fail
+  closed nonzero via errexit and the EXIT trap. There is no
+  `continue-on-error`/`|| true` masking or global `set +e` on the fuzz
+  invocation.
 - **Actions and tools:** actions are pinned to full commit SHAs:
   `actions/checkout` v7, `actions/setup-go` v7 (`go-version-file: go.mod`,
   `cache: false` to avoid overlapping the whole-GOCACHE cache with the fuzz
