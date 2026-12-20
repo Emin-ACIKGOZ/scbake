@@ -4,6 +4,20 @@ All notable changes to scbake are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [0.17.1] - 2026-12-20
+
+### Bug Fixes
+
+- **manifest:** Reject unknown schema versions and guide decode errors (#331)
+
+### Continuous Integration
+
+- Run pinned ShellCheck on install.sh (#327)
+
+### Testing
+
+- Replace weak fuzz oracles with real invariants (#330)
+
 ## [0.17.0] - 2026-12-19
 
 ### Bug Fixes
