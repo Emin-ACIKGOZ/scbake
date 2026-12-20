@@ -466,9 +466,17 @@ main() {
                 INSTALL_DIR="$pwd_base/$INSTALL_DIR"
             fi
             ;;
-        # Drive-relative (C:foo) and backslash-rooted (\foo, \\server\share)
-        # forms have no meaning relative to $PWD on Windows. Refuse them there
-        # instead of installing to a path built from the working directory.
+        # UNC and device paths (\\server\share, \\?\C:\dir) are fully qualified
+        # on Windows, so they are left as given. On Unix they are ordinary
+        # relative names and are resolved against $PWD like any other.
+        \\\\*)
+            if [ "$is_windows" -eq 0 ]; then
+                INSTALL_DIR="$pwd_base/$INSTALL_DIR"
+            fi
+            ;;
+        # Drive-relative (C:foo) and backslash-rooted (\foo) forms have no
+        # meaning relative to $PWD on Windows. Refuse them there instead of
+        # installing to a path built from the working directory.
         [A-Za-z]:*|\\*)
             if [ "$is_windows" -eq 1 ]; then
                 die "Unsupported install path '$INSTALL_DIR' on Windows. Use an absolute path such as C:\\dir or /c/dir, or a relative path."
