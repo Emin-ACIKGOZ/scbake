@@ -70,7 +70,7 @@ func requireIssue257Error(t *testing.T, err error, configPath string) {
 // for #257: new, apply, update, and drift --repair must fail when their
 // selection could resolve registry overrides.
 func TestIssue257CorruptConfigBlocksRegistryCapableRuns(t *testing.T) {
-	const editorManifest = "scbake_version = \"v1.0.0\"\n\n[[templates]]\nname = \"editorconfig\"\npath = \".\"\n"
+	const editorManifest = "scbake_version = \"v0.3.0\"\n\n[[templates]]\nname = \"editorconfig\"\npath = \".\"\n"
 	cases := []struct {
 		name  string
 		args  []string
@@ -153,7 +153,7 @@ func TestIssue257CorruptConfigBlocksRegistryCapableRuns(t *testing.T) {
 // interrupted transaction or selection/compatibility error before a corrupt
 // registry config, without writing or warning about the config.
 func TestIssue257ApplyPreflightPrecedesCorruptConfig(t *testing.T) { //nolint:cyclop // ordering matrix with per-case error assertions
-	const projectManifest = "scbake_version = \"v1.0.0\"\n\n[[projects]]\nname = \"api\"\npath = \".\"\nlanguage = \"go\"\n"
+	const projectManifest = "scbake_version = \"v0.3.0\"\n\n[[projects]]\nname = \"api\"\npath = \".\"\nlanguage = \"go\"\n"
 	cases := []struct {
 		name     string
 		args     []string
@@ -441,7 +441,7 @@ func TestIssue257UpdateWithoutSelectionIgnoresCorruptConfig(t *testing.T) {
 	configPath := writeIssue257CorruptConfig(t)
 	root := t.TempDir()
 	t.Chdir(root)
-	writeIssue257Manifest(t, root, "scbake_version = \"v1.0.0\"\n")
+	writeIssue257Manifest(t, root, "scbake_version = \"v0.3.0\"\n")
 
 	err := executeCLI("update", ".")
 	if err == nil {

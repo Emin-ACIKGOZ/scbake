@@ -5,6 +5,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"scbake/internal/util/fileutil"
@@ -129,6 +130,11 @@ func Execute() {
 
 	err := rootCmd.Execute()
 	stopSignals()
+
+	var usageErr *usageError
+	if errors.As(err, &usageErr) && usageErr.cmd != nil {
+		_, _ = fmt.Fprintln(usageErr.cmd.OutOrStderr(), usageErr.cmd.UsageString())
+	}
 
 	if code := commandExitCode(err, receivedSignal()); code != fileutil.ExitSuccess {
 		os.Exit(code)

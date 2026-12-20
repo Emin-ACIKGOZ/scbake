@@ -249,6 +249,24 @@ func RunApply(rc RunContext, reporter types.Reporter) error {
 2. Initialize transaction system at the discovered `rootPath` to ensure cross-project rollback.
 3. Build list of tasks to execute.
 
+**Manifest validation and errors:** `LoadWithOptions` applies the default
+version, rejects unsupported/future or malformed `scbake_version` values, and
+validates recorded sources before planning, normalization writes, fingerprint
+updates, or any persistent mutation. A TOML decode failure includes sanitized,
+bounded parser detail and fixed single-line recovery guidance (fix the file,
+restore from version control or an external backup, or move it aside with the
+state-loss warning and regenerate with `apply`/`new`; scbake keeps no durable
+backup and `scbake recover` is the hint for interrupted runs). Read,
+permission, missing-file, containment, and non-regular-file errors keep their
+accurate cause without corrupt-manifest guidance. Mutating commands still take
+the root lock before loading the manifest: transient lock acquisition/release
+is permitted on rejection, with no persistent residue or manifest change, and a
+busy lock keeps exit `75` precedence. On the CLI, `apply`, `update`, and `new`
+suppress usage for runtime/domain errors while preserving usage for flags,
+argument counts, `--conflict-strategy` validation, and malformed `--set`
+syntax; `accept`, `drift`, and `unmanage` remain silent, and `recover`,
+`template`, and `help` keep their baseline behavior.
+
 ### Phase 2: Planning
 
 ```go
@@ -379,7 +397,7 @@ scbake_version = "v0.3.0"
 
 | Key | Meaning |
 |-----|---------|
-| `scbake_version` | Manifest **schema** version, not the CLI release version. Written from `manifest.DefaultSbakeVersion` (`internal/manifest/io.go`). |
+| `scbake_version` | Manifest **schema** version, not the CLI release version. Written from `manifest.DefaultSbakeVersion` (`internal/manifest/io.go`). Missing or empty values default to `v0.3.0`. Loading accepts only the strict allowlist `v0.0.1`, `v0.1.0`, `v0.2.0`, and `v0.3.0` (each also without one optional leading lowercase `v`), preserving the file's spelling. Newer core versions fail with newer-scbake/upgrade guidance, unlisted older versions fail as unsupported, and malformed values fail with an `invalid scbake_version` error. Because scbake is pre-1.0, schema bumps must update the allowlist, default, tests, and docs together. |
 | `[[projects]]` | One table per applied language pack. `path` is relative to the manifest root (`"."` for the root project). An optional `source` pins the language pack's overridable template provenance using the same grammar as `[[templates]].source`; omitted for legacy entries and packs with no overridable files. |
 | `[[templates]]` | One table per applied tooling template, recording its `name`, the `path` it was applied to, and an optional `source` provenance string. A descriptor is `builtin@<scbake version>`, `override:<sha256 of canonical override path relative to the manifest root where possible>`, or `registry:<name>@<version>[#<cache-identity>]`; unversioned registries use an empty version segment with the identity, and contributing tiers are joined with sorted `;` separators. Validation requires the canonical sorted, deduplicated, percent-encoded form and rejects non-canonical composites. Registry versions use `ValidateVersion`, and registry names recorded in provenance must also reject terminal control/format characters (the path-only `ValidateName` contract stays compatible for project names); components are percent-encoded when outside the safe token set. Like `[[projects]].path`, `path` is relative to the manifest root (`"."` for an apply at the root). `source` is omitted for handlers with no overridable template files; legacy entries without `source` load and are backfilled on the next mutating run. Malformed sources fail closed on load and save. |
 | `[metadata]` | Inputs declared by template schemas (including defaults), values passed with `--set`, and `--license`/`--copyright-holder`. Omitted when empty. |
@@ -435,7 +453,10 @@ are additive and do not change `scbake_version`; an older binary ignores them
 and may drop them on save. It reports accepted edits as drift, recreates and
 re-records a missing detached path, writes an existing detached file to a
 `.scbake-new` artifact instead of re-managing it, and loses recorded source
-provenance so a later update can resolve a different template.
+provenance so a later update can resolve a different template. The
+`scbake_version` allowlist rejects unsupported version strings but is not full
+forward-schema validation and does not preserve unknown additive fields that
+leave the version unchanged.
 
 **Why this matters**:
 - ✅ Consistency: `scbake apply` re-reads manifest

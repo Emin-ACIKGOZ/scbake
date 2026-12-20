@@ -139,6 +139,12 @@ changes to the manifest format, the CLI, or the Go APIs. Changes that break exis
 `scbake.toml` files or invocations should be called out in the commit and the changelog.
 A formal deprecation policy will be introduced at `1.0`.
 
+The `scbake_version` manifest field is validated against a strict allowlist.
+A manifest schema bump must update `DefaultSbakeVersion`, the allowlist in
+`internal/manifest/version.go`, and the version tests and docs together. That
+gate checks version identity only; it is not structural validation of unknown
+or additive manifest fields.
+
 ## License
 
 scbake is licensed under the [Apache License 2.0](LICENSE). By contributing, you agree
