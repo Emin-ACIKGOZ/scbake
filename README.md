@@ -515,6 +515,80 @@ scbake drift --repair --conflict-strategy merge
 ```
 
 
+### Input size limits
+
+Scbake bounds the inputs it reads on the merge, manifest, drift, XML insertion,
+and managed-file reconciliation paths so oversized files cannot force unbounded
+allocation. The limits are compile-time constants; there is no flag, environment
+variable, or manifest override. The boundary is inclusive: an input of exactly
+the limit is accepted and one byte or line above it is rejected.
+
+| Limit | Value | Applies to |
+| :---- | :---- | :--------- |
+| `fileutil.MaxInputBytes` | 64 MiB (67,108,864 bytes) per input | `scbake.toml`; drift working files, legacy project-path probes, and `.scbake-base/` shadows; XML insertion targets; each merge input; managed-file reconciliation reads and base reads |
+| `merge.MaxMergeLines` | 1,000,000 lines per input | Each merge input, counted with a missing final newline included |
+| `merge.MaxCells` | 4,000,000 cells | Existing LCS table guard (base lines × changed lines), kept overflow-safe |
+
+- **Merge identity fast path.** Equal-side inputs (`base == ours`,
+  `base == theirs`, or `ours == theirs`) still resolve to `Clean` without
+  copying or diffing even when above a cap. Inputs above a cap that reach
+  diff/line processing return `NotText` without allocating line slices; the
+  direct `merge.Merge` API conflates binary and too-large inputs.
+- **Managed-file strategies.** For managed files reconciled through
+  `CreateTemplateTask` (template-rendered files), an over-cap existing file on
+  `update`/`drift --repair` (and non-update `apply`) preserves the local bytes:
+  `merge` and `artifact` write the new template to `.scbake-new` with a warning
+  naming the size limit and observed size, `fail` exits non-zero with an
+  actionable error, `keep-local` skips the file, and `overwrite` proceeds to
+  the canonical write instead of rejecting the file (its `sameFileContent`
+  check remains a deferred reader; see below). An over-cap committed base read
+  by the merge path falls back to the artifact with a distinct "pristine base
+  exceeds maximum input size" warning instead of being reported as missing.
+- **Compliance LICENSE update/base-repair exception.** During `update` and
+  `drift --repair`, the compliance template's `LICENSE` task checks
+  `ManagedFileUnchanged` and pristine-base repair before strategy
+  reconciliation. An over-cap local `LICENSE` therefore fails the task
+  non-zero for every `--conflict-strategy` (`merge`, `artifact`, `fail`,
+  `keep-local`, `overwrite`), with no `.scbake-new` artifact and no change to
+  the local bytes. An over-cap `.scbake-base/LICENSE` on a clean local
+  `LICENSE` fails closed with a pristine-base too-large error; `update`/base
+  repair exits non-zero and leaves both the local `LICENSE` and the committed
+  base unchanged. These compliance `LICENSE` update/base-repair paths are
+  excluded from the strategy/fallback behavior above; the errors still quote
+  the path and report the limit and observed size. Non-update `apply --with
+  compliance` does not take the update skip path and reaches normal
+  reconciliation for an over-cap local `LICENSE`.
+- **Fail-closed readers.** Over-cap manifest, drift (working, legacy probe, or
+  committed base), and XML insertion inputs fail before decoding, hashing, or
+  parsing with a non-zero exit and an error quoting the path and reporting the
+  limit and observed size, for example
+  `input file "scbake.toml" exceeds maximum size of 67108864 bytes (observed at least 67108865 bytes)`.
+  Paths derived from manifests are quoted and terminal-safe. XML validation,
+  execution, and dry-run share the same capped read and leave no partial file
+  or transaction residue on failure. A cap error in a legacy drift probe is
+  propagated instead of being skipped as missing; ordinary missing or
+  permission errors keep the existing skip behavior.
+- **`drift --repair` over-cap locals.** Repair preserves the local file and
+  writes the artifact, then the post-repair drift re-check fails closed
+  non-zero because the local file still exceeds the cap. This is an error exit,
+  not the residual-drift exit 0 reported for ordinary merge conflicts.
+- **Residual scope and memory envelope.** The caps bound input size rather than
+  guaranteeing constant memory: an accepted input near the cap can still
+  allocate a multiple of its size during TOML decoding, XML token walks, line
+  splitting, or hashing. Legitimate files above the cap are rejected with no
+  override. Adjacent reads not named above remain unbounded and are explicitly
+  out of scope for this bound: `sameFileContent` canonical/artifact/dry-run
+  comparisons, the `--force` path through `sameFileContent`, `planAccept`,
+  compliance `.gitignore` and template override/cache readers, and other
+  `SafeReadFile` callers such as file appends. No end-to-end `update`/`accept`
+  memory bound is claimed while those readers are deferred. The compliance
+  `LICENSE` update/base-repair paths are bounded and fail closed as described
+  above, but are excluded from strategy/fallback claims. The check-then-use
+  path race (SCB-002) remains; the bounded reader opens with the existing
+  no-follow/non-regular checks, rejects statically oversized files from the
+  opened handle before allocation, and re-checks growth with a `limit+1` read.
+
+
 ### `accept`: Rebaseline a Managed File
 
 Records the current working-tree bytes of one or more managed files as their

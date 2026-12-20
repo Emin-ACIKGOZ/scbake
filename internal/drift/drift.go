@@ -161,7 +161,7 @@ func collectFindings(m *types.Manifest, root string) ([]Finding, error) {
 // means detection could not be completed and must fail closed rather than report
 // a false clean.
 func inspect(m *types.Manifest, root, key, recorded, baseline string, accepted bool, scope map[string]struct{}) (finding Finding, drifted, legacyResolved bool, err error) {
-	data, readErr := fileutil.SafeReadFile(root, filepath.FromSlash(key))
+	data, readErr := fileutil.SafeReadFileLimit(root, filepath.FromSlash(key), fileutil.MaxInputBytes)
 	switch {
 	case readErr == nil:
 		if actual := tasks.HashContent(data); actual != baseline {
@@ -224,8 +224,12 @@ func inspectLegacy(m *types.Manifest, root, key, recorded, baseline string, acce
 			continue // Already probed as the root-relative path.
 		}
 		rel := filepath.Join(filepath.FromSlash(p.Path), keyPath)
-		data, readErr := fileutil.SafeReadFile(root, rel)
+		data, readErr := fileutil.SafeReadFileLimit(root, rel, fileutil.MaxInputBytes)
 		if readErr != nil {
+			if errors.Is(readErr, fileutil.ErrFileTooLarge) {
+				return Finding{}, false, false, fmt.Errorf("inspecting managed file %q: %w",
+					key, util.SanitizeError(readErr))
+			}
 			continue
 		}
 		h := tasks.HashContent(data)

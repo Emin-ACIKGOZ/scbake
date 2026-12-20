@@ -959,6 +959,60 @@ go vet ./...          # Vet checks
 
 ---
 
+### Input Size Limits
+
+Issue #265 bounds oversized inputs with fixed compile-time limits and
+allocation-free pre-checks (no configuration surface):
+
+- `fileutil.MaxInputBytes = 64 MiB` (67,108,864 bytes) per input, inclusive.
+  `fileutil.SafeReadFileLimit` keeps `SafeReadFile`'s containment,
+  non-regular, FIFO, and no-follow protections; it rejects a statically
+  oversized opened file before content allocation and uses a `limit+1` bounded
+  read for growth, returning `*FileTooLargeError` (`errors.Is` with
+  `fileutil.ErrFileTooLarge`) with a quoted path, limit, and observed size.
+  `SafeReadFile` itself is unchanged.
+- `merge.MaxMergeLines = 1,000,000` lines per input, inclusive, counted without
+  allocation and matching `splitLines` even without a trailing newline.
+  `merge.MaxCells = 4,000,000` remains the LCS table guard, evaluated with
+  overflow-safe division. Equal-side identity fast paths resolve before the
+  caps and remain zero-copy `Clean`; over-cap inputs reaching diff/line
+  processing return `NotText` before `splitLines`.
+- Capped paths: manifest loading; drift working files, legacy project probes,
+  and committed base shadows; XML insertion reads; and managed-file
+  reconciliation (`checkReconciliation`, `ManagedFileUnchanged`,
+  `managedFileBaseRepair`, `readBaseShadow`). Over-cap readers fail closed with
+  sanitized actionable errors; legacy drift probe cap errors propagate while
+  ordinary missing/permission skips remain. Over-cap managed files reconciled
+  through `CreateTemplateTask`/`WriteManagedFile` follow the conflict strategy
+  (`merge`/`artifact` write `.scbake-new` with a too-large warning and preserve
+  local bytes, `fail` errors non-zero, `keep-local` skips, `overwrite` proceeds
+  to the canonical write). Over-cap committed bases read by the merge path fall
+  back to the artifact with a distinct base-size warning. `drift --repair` on
+  an over-cap local exits non-zero at the post-repair re-check after preserving
+  the local file and artifact.
+- Compliance `LICENSE` is an explicit exception during `update` and
+  `drift --repair`: `licenseRender`/base repair call `ManagedFileUnchanged`,
+  `ManagedFileBaseNeedsRepair`, and `EnsureManagedFileBase` before strategy
+  reconciliation. Over-cap local `LICENSE` fails the task non-zero for every
+  strategy with no artifact and no local mutation; over-cap `.scbake-base/LICENSE`
+  with a clean local file fails closed during base repair without rewriting
+  either file. Non-update `apply --with compliance` reaches normal
+  reconciliation for an over-cap local file. These paths are bounded
+  fail-closed behavior, not strategy/fallback behavior, and are excluded from
+  the strategy/fallback claim above.
+
+Caps bound input size, not peak or total allocation: an accepted near-cap input
+still costs proportional decode/parse/line-split/hash memory. There is no
+streaming merge/hash/XML rewrite in this mechanism. Deferred adjacent readers
+(`sameFileContent` canonical/artifact/dry-run comparisons, `--force` via
+`sameFileContent`, `planAccept`, compliance `.gitignore`/template overrides,
+and other `SafeReadFile` callers) remain unbounded, so no end-to-end
+`update`/`accept` memory bound is claimed. The SCB-002 path check-to-use race
+and files growing after `stat` are covered only as described above (the
+`limit+1` read rejects growth; it is not an fs-level snapshot). The compliance
+`LICENSE` update/base-repair exception is likewise excluded from end-to-end
+strategy/fallback memory claims.
+
 ## Security Model
 
 ### What scbake does

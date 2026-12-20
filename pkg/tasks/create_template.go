@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"scbake/internal/merge"
 	"scbake/internal/types"
+	"scbake/internal/util"
 	"scbake/internal/util/fileutil"
 	"sort"
 	"strings"
@@ -229,10 +230,18 @@ func checkReconciliation(
 	}
 
 	// Read existing file
-	existingContent, err := fileutil.SafeReadFile(tc.TargetPath, outputRelPath)
+	existingContent, err := fileutil.SafeReadFileLimit(tc.TargetPath, outputRelPath, fileutil.MaxInputBytes)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return absFinalPath, nil, nil // Safe to write, file doesn't exist
+		}
+		if errors.Is(err, fileutil.ErrFileTooLarge) {
+			// The existing file cannot be classified or merged safely without
+			// reading it. Preserve local bytes through the conflict strategy
+			// while naming the real too-large reason instead of claiming a
+			// generic user modification.
+			p, cErr := handleTooLargeConflict(absFinalPath, outputRelPath, tc.ConflictStrategy, err)
+			return p, nil, cErr
 		}
 		return "", nil, fmt.Errorf("failed to read existing file %s: %w", outputRelPath, err)
 	}
@@ -331,8 +340,17 @@ func reconcileMerge(
 	existingContent, newContent []byte,
 	tc types.TaskContext,
 ) (string, []byte, error) {
-	base, ok := readBaseShadow(tc, ledgerKey)
-	if !ok {
+	base, err := readBaseShadowContent(tc, ledgerKey)
+	if err != nil {
+		if errors.Is(err, fileutil.ErrFileTooLarge) {
+			writeTooLargeBaseWarning(ledgerKey, err)
+			return absFinalPath + ".scbake-new", nil, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr,
+				"⚠️  Cannot read pristine base for %s: %v; treating it as missing.\n",
+				ledgerKey, err)
+		}
 		fmt.Fprintf(os.Stderr,
 			"⚠️  No valid pristine base for %s (missing); writing new template to artifact.\n",
 			outputRelPath)
@@ -362,6 +380,39 @@ func reconcileMerge(
 	}
 	p, cErr := handleConflict(absFinalPath, outputRelPath, types.ConflictMerge)
 	return p, nil, cErr
+}
+
+// handleTooLargeConflict applies the conflict strategy when the existing
+// managed file exceeds the documented input cap. The local file is never read,
+// modified, or discarded here: overwrite writes the canonical render, merge
+// and artifact write a side artifact, keep-local skips, and fail returns an
+// actionable error. Unknown strategies still fail closed.
+func handleTooLargeConflict(absFinalPath, outputRelPath, strategy string, cause error) (string, error) {
+	var tooLarge *fileutil.FileTooLargeError
+	if !errors.As(cause, &tooLarge) {
+		return handleConflict(absFinalPath, outputRelPath, strategy)
+	}
+	displayPath := util.Sanitize(outputRelPath)
+	switch strategy {
+	case types.ConflictOverwrite:
+		return absFinalPath, nil
+	case types.ConflictArtifact, types.ConflictMerge:
+		fmt.Fprintf(os.Stderr,
+			"⚠️  File %s exceeds maximum input size of %d bytes (observed at least %d bytes); writing new template to artifact.\n",
+			displayPath, tooLarge.Limit, tooLarge.Observed)
+		return absFinalPath + ".scbake-new", nil
+	case types.ConflictKeepLocal:
+		fmt.Fprintf(os.Stderr,
+			"⚠️  File %s exceeds maximum input size of %d bytes (observed at least %d bytes); skipping update (--strategy=keep-local).\n",
+			displayPath, tooLarge.Limit, tooLarge.Observed)
+		return "", nil // Signal to skip
+	case types.ConflictFail, "":
+		return "", fmt.Errorf(
+			"file %s exceeds maximum input size of %d bytes (observed at least %d bytes); use --conflict-strategy to resolve",
+			displayPath, tooLarge.Limit, tooLarge.Observed)
+	default:
+		return "", types.ValidateConflictStrategy(strategy)
+	}
 }
 
 func handleConflict(absFinalPath, outputRelPath, strategy string) (string, error) {
@@ -680,7 +731,7 @@ func ManagedFileUnchanged(tc types.TaskContext, outputRelPath string) (bool, err
 	if tc.Manifest == nil {
 		return false, nil
 	}
-	existing, err := fileutil.SafeReadFile(tc.TargetPath, outputRelPath)
+	existing, err := fileutil.SafeReadFileLimit(tc.TargetPath, outputRelPath, fileutil.MaxInputBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -707,7 +758,7 @@ func managedFileBaseRepair(tc types.TaskContext, outputRelPath string) ([]byte, 
 	if tc.Manifest == nil {
 		return nil, false, nil
 	}
-	existing, err := fileutil.SafeReadFile(tc.TargetPath, outputRelPath)
+	existing, err := fileutil.SafeReadFileLimit(tc.TargetPath, outputRelPath, fileutil.MaxInputBytes)
 	if err != nil {
 		return nil, false, err
 	}
@@ -721,7 +772,20 @@ func managedFileBaseRepair(tc types.TaskContext, outputRelPath string) ([]byte, 
 	if recorded == "" || existingHash != recorded {
 		return existing, false, nil
 	}
-	if base, ok := readBaseShadow(tc, ledgerKey); ok && BaseMatchesRecordedHash(base, recorded) {
+	base, err := readBaseShadowContent(tc, ledgerKey)
+	if err != nil {
+		if errors.Is(err, fileutil.ErrFileTooLarge) {
+			return nil, false, fmt.Errorf("reading pristine base for %q: %w",
+				ledgerKey, util.SanitizeError(err))
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr,
+				"⚠️  Cannot read pristine base for %s: %v; treating it as missing.\n",
+				ledgerKey, err)
+		}
+		return existing, true, nil
+	}
+	if BaseMatchesRecordedHash(base, recorded) {
 		return existing, false, nil
 	}
 	return existing, true, nil
@@ -1312,14 +1376,7 @@ func validateBaseShadowLeaf(tc types.TaskContext, ledgerKey string) error {
 // to the artifact/invalid-base path, and the transaction's backup of the base
 // fails fast instead of opening a non-regular file.
 func readBaseShadow(tc types.TaskContext, ledgerKey string) ([]byte, bool) {
-	if ledgerKey == "" {
-		return nil, false
-	}
-	root := taskRoot(tc)
-	if root == "" {
-		return nil, false
-	}
-	data, err := ReadBaseShadow(root, ledgerKey)
+	data, err := readBaseShadowContent(tc, ledgerKey)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			fmt.Fprintf(os.Stderr,
@@ -1329,6 +1386,36 @@ func readBaseShadow(tc types.TaskContext, ledgerKey string) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
+}
+
+// readBaseShadowContent returns the pristine base bytes or the underlying read
+// error so callers can distinguish an absent base from an over-limit or
+// otherwise unreadable one.
+func readBaseShadowContent(tc types.TaskContext, ledgerKey string) ([]byte, error) {
+	if ledgerKey == "" {
+		return nil, errors.New("base ledger key cannot be empty")
+	}
+	root := taskRoot(tc)
+	if root == "" {
+		return nil, errors.New("base root cannot be empty")
+	}
+	return ReadBaseShadow(root, ledgerKey)
+}
+
+// writeTooLargeBaseWarning reports an over-limit committed base distinctly
+// instead of describing it as a missing base, while still falling back to the
+// artifact so local edits are preserved.
+func writeTooLargeBaseWarning(ledgerKey string, err error) {
+	var tooLarge *fileutil.FileTooLargeError
+	if errors.As(err, &tooLarge) {
+		fmt.Fprintf(os.Stderr,
+			"⚠️  Pristine base for %s exceeds maximum input size of %d bytes (observed at least %d bytes); writing new template to artifact.\n",
+			util.Sanitize(ledgerKey), tooLarge.Limit, tooLarge.Observed)
+		return
+	}
+	fmt.Fprintf(os.Stderr,
+		"⚠️  Pristine base for %s exceeds maximum input size; writing new template to artifact.\n",
+		util.Sanitize(ledgerKey))
 }
 
 // recordManagedHash stores the SHA-256 hash of a file scbake wrote at key in the
