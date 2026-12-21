@@ -951,11 +951,12 @@ func insertXMLElement(fileContent, elementPath, xmlToInsert string) (string, err
 	insertedLines := strings.Split(strings.TrimSpace(xmlToInsert), "\n")
 	var result strings.Builder
 	result.WriteString(before)
-	result.WriteString("\n    ")
-	for i, line := range insertedLines {
-		result.WriteString(strings.TrimSpace(line))
-		if i < len(insertedLines)-1 {
-			result.WriteString("\n    ")
+	for _, line := range insertedLines {
+		result.WriteString("\n")
+		// Blank lines stay empty: indenting them would emit a whitespace-only line.
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			result.WriteString("    ")
+			result.WriteString(trimmed)
 		}
 	}
 	result.WriteString("\n")
