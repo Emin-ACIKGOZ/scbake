@@ -8,9 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"scbake/internal/filesystem/transaction"
+	"scbake/internal/types"
 	"scbake/internal/util/fileutil"
 )
 
@@ -265,4 +268,192 @@ func TestHashContentEOLContract(t *testing.T) { //nolint:cyclop // assertion-hea
 			t.Fatalf("hash changed after normalization for %q: %q != %q", content, got, want)
 		}
 	}
+}
+
+// TestWriteManagedFileEqualBaseSkipsBackupAndRewrite pins the exact-byte base
+// skip: a clean repeated managed write leaves no journal, backup, or base
+// rewrite and keeps the committed base bytes, mode, and mtime unchanged.
+func TestWriteManagedFileEqualBaseSkipsBackupAndRewrite(t *testing.T) { //nolint:cyclop // assertion-heavy no-op regression test
+	root := t.TempDir()
+	manifest := &types.Manifest{SbakeVersion: "v1.0.0", ManagedFiles: map[string]string{}}
+	content := []byte("rendered\n")
+
+	tx, err := transaction.New(root)
+	if err != nil {
+		t.Fatalf("transaction.New: %v", err)
+	}
+	tc := types.TaskContext{
+		Ctx:              t.Context(),
+		TargetPath:       root,
+		Manifest:         manifest,
+		Tx:               tx,
+		ConflictStrategy: types.ConflictFail,
+	}
+	if err := WriteManagedFile(tc, "Makefile", content, fileutil.FilePerms); err != nil {
+		t.Fatalf("initial WriteManagedFile: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("initial commit: %v", err)
+	}
+
+	basePath := filepath.Join(root, BaseShadowRelPath("Makefile"))
+	targetPath := filepath.Join(root, "Makefile")
+	if got, err := os.ReadFile(basePath); err != nil { //nolint:gosec // test temp path
+		t.Fatalf("read base: %v", err)
+	} else if !bytes.Equal(got, content) {
+		t.Fatalf("base bytes = %q, want %q", got, content)
+	}
+	freezeAcceptedFile(t, basePath)
+	freezeAcceptedFile(t, targetPath)
+	before, err := os.Stat(basePath)
+	if err != nil {
+		t.Fatalf("stat base before: %v", err)
+	}
+
+	tx2, err := transaction.New(root)
+	if err != nil {
+		t.Fatalf("second transaction.New: %v", err)
+	}
+	tc.Tx = tx2
+	if err := WriteManagedFile(tc, "Makefile", content, fileutil.FilePerms); err != nil {
+		t.Fatalf("repeated WriteManagedFile: %v", err)
+	}
+
+	assertAcceptedFileFrozen(t, basePath)
+	assertAcceptedFileFrozen(t, targetPath)
+	after, err := os.Stat(basePath)
+	if err != nil {
+		t.Fatalf("stat base after: %v", err)
+	}
+	if before.Mode() != after.Mode() {
+		t.Fatalf("base mode changed: %v -> %v", before.Mode(), after.Mode())
+	}
+	if got, err := os.ReadFile(basePath); err != nil { //nolint:gosec // test temp path
+		t.Fatalf("read base after: %v", err)
+	} else if !bytes.Equal(got, content) {
+		t.Fatalf("base bytes after = %q, want %q", got, content)
+	}
+	if _, err := os.Stat(filepath.Join(root, fileutil.InternalDir, fileutil.TmpDir)); !os.IsNotExist(err) {
+		t.Fatalf("clean no-op left transaction temp residue: %v", err)
+	}
+	if err := transaction.CheckPending(root); err != nil {
+		t.Fatalf("clean no-op left pending transaction: %v", err)
+	}
+	if err := tx2.Commit(); err != nil {
+		t.Fatalf("second commit: %v", err)
+	}
+}
+
+// TestWriteBaseShadowRewritesRawDifferentBase guards the raw byte comparison:
+// a same-size changed base or a CRLF/LF raw mismatch must fall through to the
+// baseline tracked backup and rewrite.
+func TestWriteBaseShadowRewritesRawDifferentBase(t *testing.T) {
+	cases := []struct {
+		name     string
+		existing []byte
+		content  []byte
+	}{
+		{name: "same size changed", existing: []byte("rendered\n"), content: []byte("renderED\n")},
+		{name: "crlf lf mismatch", existing: []byte("rendered\n"), content: []byte("rendered\r\n")},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			basePath := filepath.Join(root, fileutil.CommittedBaseDir, "Makefile")
+			if err := os.MkdirAll(filepath.Dir(basePath), fileutil.DirPerms); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(basePath, tt.existing, fileutil.PrivateFilePerms); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := transaction.New(root)
+			if err != nil {
+				t.Fatalf("transaction.New: %v", err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback() })
+			tc := types.TaskContext{
+				Ctx:        t.Context(),
+				TargetPath: root,
+				Manifest:   &types.Manifest{SbakeVersion: "v1.0.0"},
+				Tx:         tx,
+			}
+			if err := writeBaseShadow(tc, "Makefile", tt.content); err != nil {
+				t.Fatalf("writeBaseShadow: %v", err)
+			}
+			got, err := os.ReadFile(basePath) //nolint:gosec // test temp path
+			if err != nil {
+				t.Fatalf("read base: %v", err)
+			}
+			if !bytes.Equal(got, tt.content) {
+				t.Fatalf("base bytes = %q, want %q", got, tt.content)
+			}
+			if _, err := os.Stat(filepath.Join(root, fileutil.InternalDir, fileutil.TmpDir)); err != nil {
+				t.Fatalf("changed base was not tracked through the transaction: %v", err)
+			}
+		})
+	}
+}
+
+// TestWriteManagedFileEqualBaseCrashLeavesNoPending pins the approved clean
+// no-op crash consequence: because the repeated write performs no tracked work,
+// a crash during it leaves no pending transaction to recover.
+func TestWriteManagedFileEqualBaseCrashLeavesNoPending(t *testing.T) {
+	root := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWriteManagedFileEqualBaseCrashHelper$") //nolint:gosec // test binary re-exec
+	cmd.Env = append(os.Environ(), "SCBAKE_NOOP_CRASH_ROOT="+root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("crash helper failed: %v\n%s", err, out)
+	}
+	if err := transaction.CheckPending(root); err != nil {
+		t.Fatalf("clean no-op crash left pending transaction: %v", err)
+	}
+	want := []byte("rendered\n")
+	for _, rel := range []string{"Makefile", BaseShadowRelPath("Makefile")} {
+		got, err := os.ReadFile(filepath.Join(root, rel)) //nolint:gosec // test temp path
+		if err != nil {
+			t.Fatalf("read final %s: %v", rel, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("final %s = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+// TestWriteManagedFileEqualBaseCrashHelper creates a committed clean project,
+// starts a repeated clean write, and exits without Commit or Rollback to model
+// a crash during the no-op.
+func TestWriteManagedFileEqualBaseCrashHelper(t *testing.T) {
+	root := os.Getenv("SCBAKE_NOOP_CRASH_ROOT")
+	if root == "" {
+		t.Skip("subprocess helper only")
+	}
+	manifest := &types.Manifest{SbakeVersion: "v1.0.0", ManagedFiles: map[string]string{}}
+	content := []byte("rendered\n")
+
+	tx, err := transaction.New(root)
+	if err != nil {
+		os.Exit(2)
+	}
+	tc := types.TaskContext{
+		Ctx:              t.Context(),
+		TargetPath:       root,
+		Manifest:         manifest,
+		Tx:               tx,
+		ConflictStrategy: types.ConflictFail,
+	}
+	if err := WriteManagedFile(tc, "Makefile", content, fileutil.FilePerms); err != nil {
+		os.Exit(3)
+	}
+	if err := tx.Commit(); err != nil {
+		os.Exit(4)
+	}
+	tx2, err := transaction.New(root)
+	if err != nil {
+		os.Exit(5)
+	}
+	tc.Tx = tx2
+	if err := WriteManagedFile(tc, "Makefile", content, fileutil.FilePerms); err != nil {
+		os.Exit(6)
+	}
+	os.Exit(0)
 }

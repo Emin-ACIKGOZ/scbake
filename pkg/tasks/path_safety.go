@@ -26,17 +26,6 @@ func resolveTaskPath(target, field, what string) (string, error) {
 	return absPath, nil
 }
 
-// trackTaskFile registers the path with the transaction manager if transactions are active and not in dry-run mode.
-func trackTaskFile(tc types.TaskContext, absPath, relPath string) error {
-	if tc.DryRun || tc.Tx == nil {
-		return nil
-	}
-	if err := tc.Tx.Track(absPath); err != nil {
-		return fmt.Errorf("failed to track file %s: %w", relPath, err)
-	}
-	return nil
-}
-
 // trackMissingAncestors records the not-yet-existing ancestor directories of
 // absPath with the transaction manager.
 //
