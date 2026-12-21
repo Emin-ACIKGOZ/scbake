@@ -363,25 +363,88 @@ func SafeReadFileLimit(baseDir, targetPath string, maxBytes int64) ([]byte, erro
 		return nil, &FileTooLargeError{Path: targetPath, Limit: maxBytes, Observed: info.Size()}
 	}
 
-	return readAllLimit(f, targetPath, maxBytes)
+	return readAllLimit(f, targetPath, maxBytes, info.Size())
 }
 
-// readAllLimit reads at most maxBytes+1 bytes so a file that grows after the
-// stat check (or reports an unreliable size) is still rejected without reading
-// beyond the cap. A read error is returned, never treated as truncated success.
-func readAllLimit(r io.Reader, targetPath string, maxBytes int64) ([]byte, error) {
-	readLimit := maxBytes
-	if maxBytes < math.MaxInt64 {
-		readLimit++
+// readAllLimit reads at most maxBytes bytes, seeding the buffer capacity from
+// sizeHint clamped to [0, maxBytes] and the platform int range. Once the
+// buffer is full it probes one byte at a time, so a file that grows after the
+// stat check (or reports an unreliable size) is rejected without allocating
+// maxBytes+1 or doubling the buffer. A read error is returned, never treated
+// as truncated success.
+//
+//nolint:cyclop // single bounded read loop handles cap, growth, EOF, and error precedence
+func readAllLimit(r io.Reader, targetPath string, maxBytes, sizeHint int64) ([]byte, error) {
+	const (
+		minReadCapacity          = 512
+		maxConsecutiveEmptyReads = 100
+	)
+	maxInt := int(^uint(0) >> 1)
+	maxCap := min(max(maxBytes, 0), int64(maxInt))
+	data := make([]byte, 0, int(min(max(sizeHint, 0), maxCap)))
+	var probe [1]byte
+	emptyReads := 0
+	for {
+		if len(data) < cap(data) {
+			n, err := r.Read(data[len(data):cap(data)])
+			if n > 0 {
+				data = data[:len(data)+n]
+				emptyReads = 0
+			}
+			if err != nil {
+				if err == io.EOF {
+					return data, nil
+				}
+				return nil, err
+			}
+			if n == 0 {
+				emptyReads++
+				if emptyReads >= maxConsecutiveEmptyReads {
+					return nil, io.ErrNoProgress
+				}
+			}
+			continue
+		}
+
+		n, err := r.Read(probe[:])
+		if n > 0 {
+			emptyReads = 0
+			if err != nil && err != io.EOF {
+				return nil, err
+			}
+			if int64(len(data)) >= maxBytes || len(data) == maxInt {
+				observed := maxBytes
+				if int64(len(data)) < maxBytes {
+					observed = int64(len(data)) + 1
+				} else if maxBytes < math.MaxInt64 {
+					observed++
+				}
+				return nil, &FileTooLargeError{Path: targetPath, Limit: maxBytes, Observed: observed}
+			}
+			newCap := maxInt
+			if cap(data) <= maxInt>>1 {
+				newCap = max(cap(data)<<1, minReadCapacity)
+			}
+			if int64(newCap) > maxCap {
+				newCap = int(maxCap)
+			}
+			grown := make([]byte, len(data), newCap)
+			copy(grown, data)
+			data = append(grown, probe[0])
+		}
+		if err != nil {
+			if err == io.EOF {
+				return data, nil
+			}
+			return nil, err
+		}
+		if n == 0 {
+			emptyReads++
+			if emptyReads >= maxConsecutiveEmptyReads {
+				return nil, io.ErrNoProgress
+			}
+		}
 	}
-	data, err := io.ReadAll(io.LimitReader(r, readLimit))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, &FileTooLargeError{Path: targetPath, Limit: maxBytes, Observed: int64(len(data))}
-	}
-	return data, nil
 }
 
 // HardlinkCount returns the number of hard links referring to the file
