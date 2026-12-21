@@ -90,7 +90,7 @@ func (t *InsertXMLTask) prepareInsertWithLimit(tc types.TaskContext, maxBytes in
 		return xmlInsertPlan{}, err
 	}
 
-	contentStr, err := t.readAndValidateXMLWithLimit(tc.TargetPath, maxBytes)
+	contentStr, insertAt, err := t.readAndValidateXMLWithLimit(tc.TargetPath, maxBytes)
 	if err != nil {
 		return xmlInsertPlan{}, err
 	}
@@ -102,7 +102,7 @@ func (t *InsertXMLTask) prepareInsertWithLimit(tc types.TaskContext, maxBytes in
 	// Validate the insertion point in memory. Nothing is written, but a missing
 	// or self-closing target fails exactly as the apply path would. The spliced
 	// content is carried into Execute so the real run does not parse again.
-	spliced, err := insertXMLElement(contentStr, t.ElementPath, t.XMLContent)
+	spliced, err := spliceXMLElement(contentStr, t.ElementPath, t.XMLContent, insertAt)
 	if err != nil {
 		return xmlInsertPlan{}, fmt.Errorf("failed to insert XML into %s: %w", t.FilePath, err)
 	}
@@ -236,44 +236,43 @@ func (t *InsertXMLTask) validatePath(targetPath string) (string, error) {
 	return absPath, nil
 }
 
-func (t *InsertXMLTask) readAndValidateXMLWithLimit(targetPath string, maxBytes int64) (string, error) {
+func (t *InsertXMLTask) readAndValidateXMLWithLimit(targetPath string, maxBytes int64) (string, int64, error) {
 	// The path is validated by validatePath() and SafeReadFileLimit re-checks
 	// containment, opening the final component with O_NOFOLLOW.
 	content, err := fileutil.SafeReadFileLimit(targetPath, t.FilePath, maxBytes)
 	if err != nil {
 		if errors.Is(err, fileutil.ErrFileTooLarge) {
-			return "", fmt.Errorf("failed to read XML file %q: %w", t.FilePath, util.SanitizeError(err))
+			return "", 0, fmt.Errorf("failed to read XML file %q: %w", t.FilePath, util.SanitizeError(err))
 		}
-		return "", fmt.Errorf("failed to read XML file %s: %w", t.FilePath, err)
+		return "", 0, fmt.Errorf("failed to read XML file %s: %w", t.FilePath, err)
 	}
 
 	contentStr := string(content)
-	if err := validateXML(contentStr); err != nil {
-		return "", fmt.Errorf("XML file %s is malformed: %w", t.FilePath, err)
-	}
+	segments, pathErr := parseElementPath(t.ElementPath)
 
-	// A snippet may rely on a prefix bound by the target document, so validate
-	// it against the namespace scope actually in effect at the insertion point.
-	// A prefix rebound by a non-ancestor element must not leak into that scope:
-	// the document-wide declaration map takes the last declaration anywhere in
-	// the file and can disagree with the splice result.
-	segments, err := parseElementPath(t.ElementPath)
-	if err != nil {
-		return "", err
+	// Validate the file and locate the insertion point in one token walk. The
+	// walk consumes to EOF after finding a target so a late syntax error still
+	// wins, and a malformed file still wins over an invalid element path as it
+	// did when validateXML ran before parseElementPath here.
+	res, syntaxErr := scanXMLForElement(contentStr, segments, true)
+	if syntaxErr != nil {
+		return "", 0, fmt.Errorf("XML file %s is malformed: %w", t.FilePath, syntaxErr)
 	}
-	_, scope, locateErr := locateXMLElementWithScope(contentStr, segments)
-	if locateErr != nil {
+	if pathErr != nil {
+		return "", 0, pathErr
+	}
+	if res.locateErr != nil {
 		// Surface the actual target problem rather than validating the snippet
 		// against a document-wide fallback and possibly reporting a misleading
 		// namespace error first. validateXMLDocument(output) remains the
 		// authoritative check for a successfully located target.
-		return "", fmt.Errorf("failed to insert XML into %s: %w", t.FilePath, locateErr)
+		return "", 0, fmt.Errorf("failed to insert XML into %s: %w", t.FilePath, res.locateErr)
 	}
-	if err := t.validateSnippet(scope); err != nil {
-		return "", err
+	if err := t.validateSnippet(res.scope); err != nil {
+		return "", 0, err
 	}
 
-	return contentStr, nil
+	return contentStr, res.insertAt, nil
 }
 
 // validateSnippet checks that the fragment to insert is well-formed XML and
@@ -306,7 +305,7 @@ func (t *InsertXMLTask) isAlreadyInserted(contentStr string) bool {
 
 // containsNormalizedXML checks if normalized XML content exists in file (ignores whitespace differences).
 // Uses O(n) single-pass algorithm instead of nested loops.
-func containsNormalizedXML(fileContent, xmlSnippet string) bool {
+func containsNormalizedXML(fileContent, xmlSnippet string) bool { //nolint:cyclop // Streaming KMP matcher preserves normalized-line edge semantics.
 	normalizedSnippet := strings.TrimSpace(xmlSnippet)
 	if normalizedSnippet == "" {
 		return false
@@ -314,37 +313,52 @@ func containsNormalizedXML(fileContent, xmlSnippet string) bool {
 
 	// Split into lines once
 	snippetLines := strings.Split(normalizedSnippet, "\n")
-	if len(snippetLines) == 0 {
+	if len(snippetLines) == 0 || len(snippetLines) > len(fileContent)+1 {
 		return false
 	}
 
-	// Normalize snippet lines once
+	// Normalize snippet lines once and build a KMP failure table over the
+	// resulting line sequence. Streaming the file's trimmed lines avoids
+	// splitting the whole file and keeps overlapping-line matching linear.
 	normalizedSnippetLines := make([]string, len(snippetLines))
 	for i, line := range snippetLines {
 		normalizedSnippetLines[i] = strings.TrimSpace(line)
 	}
-
-	// Split file into lines
-	fileLines := strings.Split(fileContent, "\n")
-	if len(fileLines) < len(normalizedSnippetLines) {
-		return false
+	failure := make([]int, len(normalizedSnippetLines))
+	for i, j := 1, 0; i < len(normalizedSnippetLines); i++ {
+		for j > 0 && normalizedSnippetLines[i] != normalizedSnippetLines[j] {
+			j = failure[j-1]
+		}
+		if normalizedSnippetLines[i] == normalizedSnippetLines[j] {
+			j++
+		}
+		failure[i] = j
 	}
 
-	// Single pass through file
-	for i := 0; i <= len(fileLines)-len(normalizedSnippetLines); i++ {
-		match := true
-		for j, snippetLine := range normalizedSnippetLines {
-			if strings.TrimSpace(fileLines[i+j]) != snippetLine {
-				match = false
-				break
+	matched := 0
+	pos := 0
+	for {
+		line := fileContent[pos:]
+		next := strings.IndexByte(line, '\n')
+		hasMore := next >= 0
+		if hasMore {
+			line = line[:next]
+			pos += next + 1
+		}
+		line = strings.TrimSpace(line)
+		for matched > 0 && normalizedSnippetLines[matched] != line {
+			matched = failure[matched-1]
+		}
+		if normalizedSnippetLines[matched] == line {
+			matched++
+			if matched == len(normalizedSnippetLines) {
+				return true
 			}
 		}
-		if match {
-			return true
+		if !hasMore {
+			return false
 		}
 	}
-
-	return false
 }
 
 // validateXML checks that the given string is well-formed XML.
@@ -457,7 +471,9 @@ func walkXMLNamespaces(content string, base map[string]string, document bool) er
 }
 
 // walkXMLDeclarations rejects document-level constructs in element content and
-// checks that every resolved namespace URI is declared in scope.
+// checks resolved namespace URIs are declared in scope. Scopes are
+// copy-on-write: a child shares its parent map until its first declaration
+// requires a copy, so shared maps are never mutated.
 //
 //nolint:cyclop // One linear token walk with one case per token type
 func walkXMLDeclarations(content string, base map[string]string, document bool) error {
@@ -496,17 +512,26 @@ func walkXMLDeclarations(content string, base map[string]string, document bool) 
 			return fmt.Errorf("%w: %q", errXMLDirectiveInContent, string(e))
 
 		case xml.StartElement:
-			scope := copyXMLNS(scopes[len(scopes)-1])
+			scope := scopes[len(scopes)-1]
+			cloned := false
 			for _, a := range e.Attr {
 				switch {
 				case a.Name.Space == xmlnsPrefix:
 					if err := checkXMLNamespaceDeclaration(a.Name.Local, a.Value); err != nil {
 						return err
 					}
+					if !cloned {
+						scope = copyXMLNS(scope)
+						cloned = true
+					}
 					scope[a.Name.Local] = a.Value
 				case a.Name.Space == "" && a.Name.Local == xmlnsPrefix:
 					if err := checkXMLNamespaceDeclaration("", a.Value); err != nil {
 						return err
+					}
+					if !cloned {
+						scope = copyXMLNS(scope)
+						cloned = true
 					}
 					scope[""] = a.Value
 				}
@@ -546,7 +571,7 @@ func walkXMLPrefixes(content string, base map[string]string) error {
 	decoder := xml.NewDecoder(strings.NewReader(content))
 	decoder.Strict = true
 
-	scopes := []map[string]string{copyXMLNS(base)}
+	scopes := []map[string]string{base}
 	for {
 		tok, err := decoder.RawToken()
 		if err != nil {
@@ -558,8 +583,8 @@ func walkXMLPrefixes(content string, base map[string]string) error {
 
 		switch e := tok.(type) {
 		case xml.StartElement:
-			scope := copyXMLNS(scopes[len(scopes)-1])
-			if err := collectXMLNamespaceDeclarations(e, scope); err != nil {
+			scope, err := collectXMLNamespaceDeclarations(e, scopes[len(scopes)-1])
+			if err != nil {
 				return err
 			}
 			scopes = append(scopes, scope)
@@ -584,12 +609,14 @@ func walkXMLPrefixes(content string, base map[string]string) error {
 
 // collectXMLNamespaceDeclarations validates the raw names and declarations of
 // one start tag, records the declarations in scope for the element, and rejects
-// the same prefix (or the default namespace) being declared twice on it.
-func collectXMLNamespaceDeclarations(e xml.StartElement, scope map[string]string) error {
-	declared := make(map[string]struct{}, len(e.Attr))
+// the same prefix (or the default namespace) being declared twice on it. It
+// copies scope only on the first declaration, leaving parent maps untouched.
+func collectXMLNamespaceDeclarations(e xml.StartElement, scope map[string]string) (map[string]string, error) { //nolint:cyclop // Single-pass declaration validation with lazy copy-on-write scope.
+	var declared map[string]struct{}
+	cloned := false
 	for _, a := range e.Attr {
 		if err := checkXMLQName("attribute", a.Name); err != nil {
-			return err
+			return nil, err
 		}
 
 		prefix, isDeclaration := "", false
@@ -604,15 +631,22 @@ func collectXMLNamespaceDeclarations(e xml.StartElement, scope map[string]string
 		}
 
 		if err := checkXMLNamespaceDeclaration(prefix, a.Value); err != nil {
-			return err
+			return nil, err
+		}
+		if declared == nil {
+			declared = make(map[string]struct{}, len(e.Attr))
 		}
 		if _, duplicate := declared[prefix]; duplicate {
-			return fmt.Errorf("%w for prefix %q on element %q", errXMLDuplicateNamespaceDecl, prefix, rawXMLName(e.Name))
+			return nil, fmt.Errorf("%w for prefix %q on element %q", errXMLDuplicateNamespaceDecl, prefix, rawXMLName(e.Name))
 		}
 		declared[prefix] = struct{}{}
+		if !cloned {
+			scope = copyXMLNS(scope)
+			cloned = true
+		}
 		scope[prefix] = a.Value
 	}
-	return nil
+	return scope, nil
 }
 
 // checkXMLAttributeNames verifies that every non-declaration attribute has a
@@ -823,16 +857,31 @@ func locateXMLElement(content string, segments []string) (int64, error) {
 	return insertAt, err
 }
 
-// locateXMLElementWithScope is locateXMLElement plus the prefix→URI map that is
-// in scope inside the matched target element ("" is the default namespace).
-// Snippets inserted there see exactly this scope, including declarations on the
-// target element itself; a declaration made by a non-ancestor does not apply.
+// xmlScanResult is the structural outcome of a token walk. locateErr describes
+// a missing or self-closing target; the error returned alongside the result is
+// a raw decoder syntax error.
+type xmlScanResult struct {
+	insertAt  int64
+	scope     map[string]string
+	locateErr error
+	done      bool
+}
+
+// scanXMLForElement walks the XML structure once. With whole false it stops at
+// the first target outcome, matching locateXMLElement's early return and error
+// wrapping. With whole true it drains to EOF so a later syntax error still wins
+// over any target outcome, as validateXML-then-locate did. Returned scopes are
+// fresh copies independent of the live copy-on-write frames.
 //
 //nolint:cyclop // Linear structural walk with per-token checks
-func locateXMLElementWithScope(content string, segments []string) (int64, map[string]string, error) {
+func scanXMLForElement(content string, segments []string, whole bool) (xmlScanResult, error) {
 	dec := xml.NewDecoder(strings.NewReader(content))
+	dec.Strict = true
 
-	var stack []xmlFrame
+	var (
+		stack []xmlFrame
+		res   xmlScanResult
+	)
 	for {
 		// InputOffset before reading a token is the start of that token and
 		// the end of the previously returned one.
@@ -843,22 +892,37 @@ func locateXMLElementWithScope(content string, segments []string) (int64, map[st
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return 0, nil, fmt.Errorf("failed to parse XML: %w", err)
+			if whole {
+				return xmlScanResult{}, err
+			}
+			return xmlScanResult{}, fmt.Errorf("failed to parse XML: %w", err)
+		}
+		if res.done {
+			// Only whole mode reaches here, solely to detect later syntax
+			// errors in the remaining token stream.
+			continue
 		}
 
 		switch e := tok.(type) {
 		case xml.StartElement:
 			frame := xmlFrame{name: e.Name}
 			if len(stack) > 0 {
-				frame.ns = copyXMLNS(stack[len(stack)-1].ns)
-			} else {
-				frame.ns = make(map[string]string)
+				frame.ns = stack[len(stack)-1].ns
 			}
+			cloned := false
 			for _, a := range e.Attr {
 				switch {
 				case a.Name.Space == xmlnsPrefix:
+					if !cloned {
+						frame.ns = copyXMLNS(frame.ns)
+						cloned = true
+					}
 					frame.ns[a.Name.Local] = a.Value
 				case a.Name.Space == "" && a.Name.Local == xmlnsPrefix:
+					if !cloned {
+						frame.ns = copyXMLNS(frame.ns)
+						cloned = true
+					}
 					frame.ns[""] = a.Value
 				}
 			}
@@ -879,15 +943,40 @@ func locateXMLElementWithScope(content string, segments []string) (int64, map[st
 				// such as <a></a> also has closeStart == openEnd, but its end
 				// tag does advance the decoder.
 				if closeStart == closeEnd {
-					return 0, nil, fmt.Errorf("cannot insert into self-closing element <%s>", top.name.Local)
+					res.locateErr = fmt.Errorf("cannot insert into self-closing element <%s>", top.name.Local)
+				} else {
+					res.insertAt = closeStart
+					res.scope = copyXMLNS(top.ns)
 				}
-				return closeStart, copyXMLNS(top.ns), nil
+				res.done = true
+				if !whole {
+					return res, nil
+				}
+				continue
 			}
 			stack = stack[:len(stack)-1]
 		}
 	}
 
-	return 0, nil, fmt.Errorf("target element path /%s not found", strings.Join(segments, "/"))
+	if !res.done {
+		res.locateErr = fmt.Errorf("target element path /%s not found", strings.Join(segments, "/"))
+	}
+	return res, nil
+}
+
+// locateXMLElementWithScope is locateXMLElement plus the prefix→URI map that is
+// in scope inside the matched target element ("" is the default namespace).
+// Snippets inserted there see exactly this scope, including declarations on the
+// target element itself; a declaration made by a non-ancestor does not apply.
+func locateXMLElementWithScope(content string, segments []string) (int64, map[string]string, error) {
+	res, err := scanXMLForElement(content, segments, false)
+	if err != nil {
+		return 0, nil, err
+	}
+	if res.locateErr != nil {
+		return 0, nil, res.locateErr
+	}
+	return res.insertAt, res.scope, nil
 }
 
 // segmentMatches reports whether a path segment matches an element name under
@@ -932,6 +1021,13 @@ func insertXMLElement(fileContent, elementPath, xmlToInsert string) (string, err
 	if err != nil {
 		return "", err
 	}
+	return spliceXMLElement(fileContent, elementPath, xmlToInsert, insertAt)
+}
+
+// spliceXMLElement inserts xmlToInsert at insertAt and validates the output.
+// Task insertion reuses the offset found by its validate+locate walk, while
+// direct callers locate first and share the same splice.
+func spliceXMLElement(fileContent, elementPath, xmlToInsert string, insertAt int64) (string, error) {
 	// Validate the calculated offset before slicing so malformed or unexpected
 	// input can never cause an out-of-range slice.
 	if insertAt < 0 || insertAt > int64(len(fileContent)) {
