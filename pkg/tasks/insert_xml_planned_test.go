@@ -83,6 +83,30 @@ func TestInsertXMLTask_ValidateDeferralIsDryRunAndPlanOnly(t *testing.T) {
 	}
 }
 
+// TestInsertXMLTask_DeferredDryRunValidatesWithoutInheritedScope pins that a
+// missing planned target has no document scope to lend the snippet during a
+// deferred dry run, while path validation still precedes snippet validation.
+func TestInsertXMLTask_DeferredDryRunValidatesWithoutInheritedScope(t *testing.T) {
+	target := t.TempDir()
+	task := plannedInsertTask()
+	task.XMLContent = `<p:plugin/>`
+	err := task.Execute(plannedInsertContext(target, true, true))
+	if err == nil || !strings.Contains(err.Error(), "XML content to insert is not valid element content:") {
+		t.Fatalf("deferred prefixed snippet error = %v, want fragment validation error", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(target, "pom.xml")); !os.IsNotExist(statErr) {
+		t.Fatalf("deferred failure created pom.xml (stat err: %v)", statErr)
+	}
+
+	badPath := plannedInsertTask()
+	badPath.ElementPath = "///"
+	badPath.XMLContent = `<unclosed>`
+	err = badPath.Validate(plannedInsertContext(target, true, true))
+	if err == nil || !strings.Contains(err.Error(), "invalid element path") {
+		t.Fatalf("deferred invalid path error = %v, want element path error before snippet", err)
+	}
+}
+
 // TestInsertXMLTask_InsertionErrorTextUnchanged pins that the double-parse
 // refactor returns the same splice error from Validate and Execute and does not
 // write the target on failure.

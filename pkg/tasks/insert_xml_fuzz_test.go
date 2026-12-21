@@ -306,3 +306,108 @@ func TestInsertXMLElementEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestContainsNormalizedXMLGuardrails(t *testing.T) { //nolint:cyclop // Differential oracle plus edge-case table.
+	baselineContains := func(fileContent, snippet string) bool {
+		normalizedSnippet := strings.TrimSpace(snippet)
+		if normalizedSnippet == "" {
+			return false
+		}
+		snippetLines := strings.Split(normalizedSnippet, "\n")
+		normalized := make([]string, len(snippetLines))
+		for i, line := range snippetLines {
+			normalized[i] = strings.TrimSpace(line)
+		}
+		fileLines := strings.Split(fileContent, "\n")
+		if len(fileLines) < len(normalized) {
+			return false
+		}
+		for i := 0; i <= len(fileLines)-len(normalized); i++ {
+			match := true
+			for j, line := range normalized {
+				if strings.TrimSpace(fileLines[i+j]) != line {
+					match = false
+					break
+				}
+			}
+			if match {
+				return true
+			}
+		}
+		return false
+	}
+
+	cases := []struct {
+		name, file, snippet string
+		want                bool
+	}{
+		{"empty snippet", "<root/>", "", false},
+		{"whitespace snippet", "<root/>", "  \t\n ", false},
+		{"unicode-only snippet", "<root/>", "\u00a0\u2003", false},
+		{"empty file", "", "<root/>", false},
+		{"text-only snippet line", "say hello\nhello\n", "hello", true},
+		{"text-only inline false", "say hello", "hello", false},
+		{"trailing newline", "<root/>\n", "<root/>", true},
+		{"internal blank line matches", "<a>\n\n<b/>", "<a>\n\n<b/>", true},
+		{"missing blank line differs", "a\nb\n", "a\n\nb", false},
+		{"internal blank line absent", "<a>\n<b/>", "<a>\n\n<b/>", false},
+		{"CRLF and LF match", "a\r\nb\r\n", "a\nb", true},
+		{"mixed newlines and CR", "a\r\nb\rc\n", "a\nb\rc", true},
+		{"tab and NBSP trim", " \t<a>\u00a0\n\u00a0b\t ", "<a>\nb", true},
+		{"inline occurrence is false", "<root><target>prefix<new/></target></root>", "<new/>", false},
+		{"own-line occurrence is true", "<root>\n  <new/>\n</root>", "<new/>", true},
+		{"empty line snippet is significant", "a\n\nb", "a\n\nb", true},
+		{"empty line snippet trailing", "a\nb\n", "a\n\nb", false},
+	}
+	lines := []string{"", " ", "\t", "\r", "<a/>", "<b/>", "x\u00a0y", "héllo", "same", "tail"}
+	seed := uint64(0x9e3779b97f4a7c15)
+	next := func(n int) int {
+		seed = seed*6364136223846793005 + 1442695040888963407
+		return int(seed>>33) % n
+	}
+	join := func(n int) string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = lines[next(len(lines))]
+		}
+		s := strings.Join(parts, "\n")
+		if next(4) == 0 {
+			s = strings.ReplaceAll(s, "\n", "\r\n")
+		}
+		return s
+	}
+	for i := 0; i < 500; i++ {
+		file := join(next(9))
+		snippet := join(next(6))
+		cases = append(cases, struct {
+			name, file, snippet string
+			want                bool
+		}{"deterministic", file, snippet, baselineContains(file, snippet)})
+	}
+	for _, tc := range cases {
+		got := containsNormalizedXML(tc.file, tc.snippet)
+		want := baselineContains(tc.file, tc.snippet)
+		if got != tc.want || got != want {
+			t.Fatalf("%s: containsNormalizedXML(%q, %q) = %v, want case %v and baseline %v",
+				tc.name, tc.file, tc.snippet, got, tc.want, want)
+		}
+	}
+
+	repeatedSnippet := strings.Repeat("same\n", 600) + "tail"
+	if !containsNormalizedXML(strings.Repeat("other\n", 1200)+repeatedSnippet, repeatedSnippet) {
+		t.Fatal("long repeated-line overlap was not found")
+	}
+	if containsNormalizedXML(strings.Repeat("same\n", 1200)+"different", repeatedSnippet) {
+		t.Fatal("long repeated-line near miss matched")
+	}
+
+	hugeSnippet := strings.Repeat("line\n", 20000)
+	allocs := testing.AllocsPerRun(5, func() {
+		if containsNormalizedXML("tiny", hugeSnippet) {
+			t.Fatal("huge snippet matched tiny file")
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("huge snippet/tiny file allocated %.1f times, want bounded per-call slices", allocs)
+	}
+}
