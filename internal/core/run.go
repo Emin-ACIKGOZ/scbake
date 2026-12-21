@@ -114,6 +114,11 @@ type RunContext struct {
 	// map so a preview can distinguish findings the scoped plan repairs from
 	// findings it leaves behind (for example another project's missing file).
 	DryRunWrites map[string]types.PlannedWrite
+
+	// GitSkipCache shares one command's completed Git skip decision across
+	// new validation, RunApply preflight, and buildPlan's git template check.
+	// nil leaves callers (including update/drift) on the uncached path.
+	GitSkipCache *preflight.GitSkipCache
 }
 
 // A struct to hold all proposed manifest changes
@@ -124,6 +129,9 @@ type manifestChanges struct {
 
 // RunApply orchestrates the template application process.
 func RunApply(rc RunContext, reporter types.Reporter) error {
+	if rc.GitSkipCache == nil {
+		rc.GitSkipCache = &preflight.GitSkipCache{}
+	}
 	// The Git preflight is read-only and runs before the lock so a missing
 	// identity or skip decision fails without creating .scbake. Compliance
 	// metadata is decided inside the lock so a busy run keeps ErrBusy
@@ -1327,7 +1335,13 @@ func CheckLangPrerequisites(langFlag string) error {
 // template will skip (existing repository or nested work tree) needs no
 // identity.
 func CheckGitPrerequisites(targetPath string) error {
-	if preflight.GitSkipReason(targetPath) != "" {
+	return CheckGitPrerequisitesWithSkipCache(targetPath, nil)
+}
+
+// CheckGitPrerequisitesWithSkipCache is CheckGitPrerequisites using cache for
+// the skip decision only; identity checks are never cached.
+func CheckGitPrerequisitesWithSkipCache(targetPath string, cache *preflight.GitSkipCache) error {
+	if cache.SkipReason(targetPath) != "" {
 		return nil
 	}
 	return preflight.CheckGitIdentity(targetPath)
@@ -1341,8 +1355,7 @@ func preflightGit(rc RunContext) error {
 	if rc.Update || !containsTemplate(rc.WithFlag, gitTemplateName) {
 		return nil
 	}
-	// One shared skip/identity decision with `new` validation and the handler.
-	return CheckGitPrerequisites(rc.TargetPath)
+	return CheckGitPrerequisitesWithSkipCache(rc.TargetPath, rc.GitSkipCache)
 }
 
 // ComplianceMetadata returns the license and copyright holder a compliance run
@@ -1590,7 +1603,7 @@ func handleWithFlag(rc RunContext, rootPath, projectPath string, plan *types.Pla
 		}
 
 		if tmplName == gitTemplateName {
-			if reason := preflight.GitSkipReason(rc.TargetPath); reason != "" {
+			if reason := rc.GitSkipCache.SkipReason(rc.TargetPath); reason != "" {
 				fmt.Fprintf(os.Stderr, "ℹ️  Skipping template '%s': %s (no repository will be initialized)\n", tmplName, reason)
 				source, srcErr := templateProvenance(handler, nil, tmplName, rc, rootPath)
 				if srcErr != nil {

@@ -5,6 +5,7 @@ package preflight
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"scbake/internal/util/fileutil"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -24,6 +26,7 @@ func isolateGitEnv(t *testing.T) string {
 	for _, name := range []string{
 		"GIT_DIR",
 		"GIT_WORK_TREE",
+		"GIT_COMMON_DIR",
 		"GIT_INDEX_FILE",
 		"GIT_OBJECT_DIRECTORY",
 		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -556,4 +559,383 @@ func TestGitSkipReason(t *testing.T) { //nolint:cyclop // one branch per skip pr
 			t.Errorf("GitSkipReason(GIT_DIR set) = %q, want %q (documented fail-closed)", reason, gitSkipInsideWorkTree)
 		}
 	})
+}
+
+// fakeGitWithLog installs a logging fake git on PATH. The body runs after the
+// invocation line is appended to the returned log path.
+func fakeGitWithLog(t *testing.T, body string, exitCode int) (string, string) {
+	t.Helper()
+	binDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "git.log")
+	writeFakeGit(t, binDir, "printf '%s\\n' \"$*\" >> "+shellQuote(logPath)+"\n"+body, exitCode)
+	t.Setenv("PATH", binDir)
+	return binDir, logPath
+}
+
+func fakeGitLogCount(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // test-controlled log path under t.TempDir()
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(data), "\n")
+}
+
+func TestGitSkipCacheMarkerInvariants(t *testing.T) { //nolint:cyclop // marker appearance/removal invariant matrix
+	requireGit(t)
+
+	t.Run("marker removal re-probes like baseline", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+		repo := filepath.Join(root, "repo")
+		sub := filepath.Join(repo, "sub")
+		if err := os.MkdirAll(sub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		execGit(t, repo, "init", "-q")
+		cache := &GitSkipCache{}
+		if got := cache.SkipReason(sub); got != gitSkipInsideWorkTree {
+			t.Fatalf("cached positive skip = %q, want %q", got, gitSkipInsideWorkTree)
+		}
+		if err := os.RemoveAll(filepath.Join(repo, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		if got := cache.SkipReason(sub); got != "" {
+			t.Fatalf("after marker removal = %q, want empty (baseline re-probe parity)", got)
+		}
+	})
+
+	t.Run("target marker appearance and dangling symlink", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+		target := filepath.Join(root, "target")
+		if err := os.MkdirAll(target, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		cache := &GitSkipCache{}
+		if got := cache.SkipReason(target); got != "" {
+			t.Fatalf("plain target = %q, want empty", got)
+		}
+		if err := os.Mkdir(filepath.Join(target, ".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if got := cache.SkipReason(target); got != gitSkipExistingRepo {
+			t.Fatalf("after .git appears = %q, want %q", got, gitSkipExistingRepo)
+		}
+		if runtime.GOOS == "windows" {
+			return
+		}
+		if err := os.RemoveAll(filepath.Join(target, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(target, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		if got := cache.SkipReason(target); got != gitSkipExistingRepo {
+			t.Fatalf("after dangling .git symlink appears = %q, want %q", got, gitSkipExistingRepo)
+		}
+	})
+}
+
+func TestGitSkipCacheErrorClassification(t *testing.T) { //nolint:cyclop // deterministic/transient error classification matrix
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake git script")
+	}
+
+	t.Run("deterministic not-a-repository negative is reused", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		target := filepath.Join(root, "plain")
+		if err := os.MkdirAll(target, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t, `echo "fatal: not a git repository" >&2`, 128)
+		cache := &GitSkipCache{}
+		for i := 0; i < 2; i++ {
+			if got := cache.SkipReason(target); got != "" {
+				t.Fatalf("SkipReason call %d = %q, want empty", i+1, got)
+			}
+		}
+		if got := fakeGitLogCount(t, log); got != 1 {
+			t.Fatalf("rev-parse invocations = %d, want 1 (deterministic negative cached)", got)
+		}
+	})
+
+	failures := []struct {
+		name     string
+		body     string
+		exitCode int
+	}{
+		{name: "transient exit 1", body: `echo "fatal: transient failure" >&2`, exitCode: 1},
+		{name: "localized exit 128", body: `echo "fatal: depot introuvable" >&2`, exitCode: 128},
+		{name: "empty stdout exit 0", body: "", exitCode: 0},
+	}
+	for _, tc := range failures {
+		t.Run(tc.name+" is not cached", func(t *testing.T) {
+			isolateGitEnv(t)
+			root := t.TempDir()
+			skipIfAncestorHasGitMarker(t, root)
+			target := filepath.Join(root, "plain")
+			if err := os.MkdirAll(target, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			_, log := fakeGitWithLog(t, tc.body, tc.exitCode)
+			cache := &GitSkipCache{}
+			for i := 0; i < 2; i++ {
+				if got := cache.SkipReason(target); got != "" {
+					t.Fatalf("SkipReason call %d = %q, want empty", i+1, got)
+				}
+			}
+			if got := fakeGitLogCount(t, log); got != 2 {
+				t.Fatalf("rev-parse invocations = %d, want 2 (failure not cached)", got)
+			}
+		})
+	}
+
+	t.Run("dubious ownership is not cached", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		repo := filepath.Join(root, "repo")
+		sub := filepath.Join(repo, "sub")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t, `echo "fatal: detected dubious ownership in repository" >&2`, 128)
+		cache := &GitSkipCache{}
+		for i := 0; i < 2; i++ {
+			if got := cache.SkipReason(sub); got != gitSkipInsideWorkTree {
+				t.Fatalf("SkipReason call %d = %q, want %q", i+1, got, gitSkipInsideWorkTree)
+			}
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations = %d, want 2 (dubious ownership not cached)", got)
+		}
+	})
+
+	t.Run("dubious ownership with marker phrase in path is not cached", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		repo := filepath.Join(root, "repo")
+		sub := filepath.Join(repo, "sub")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t,
+			`echo "fatal: detected dubious ownership in repository at '/tmp/not a git repository/repo'" >&2`, 128)
+		cache := &GitSkipCache{}
+		for i := 0; i < 2; i++ {
+			if got := cache.SkipReason(sub); got != gitSkipInsideWorkTree {
+				t.Fatalf("SkipReason call %d = %q, want %q", i+1, got, gitSkipInsideWorkTree)
+			}
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations = %d, want 2 (embedded phrase must not classify negative)", got)
+		}
+	})
+}
+
+func TestGitSkipCacheEnvAndPathKeys(t *testing.T) { //nolint:cyclop // env-guard and path-key invariant matrix
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake git script")
+	}
+
+	t.Run("repository location env forces fresh probes", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		plain := filepath.Join(root, "plain")
+		if err := os.MkdirAll(plain, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t, `echo "fatal: not a git repository" >&2`, 128)
+		cache := &GitSkipCache{}
+		if got := cache.SkipReason(plain); got != "" {
+			t.Fatalf("first call = %q, want empty", got)
+		}
+		t.Setenv("GIT_DIR", filepath.Join(root, "elsewhere"))
+		if got := cache.SkipReason(plain); got != "" {
+			t.Fatalf("call with GIT_DIR = %q, want empty", got)
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations with GIT_DIR = %d, want 2", got)
+		}
+		if err := os.Unsetenv("GIT_DIR"); err != nil {
+			t.Fatal(err)
+		}
+		if got := cache.SkipReason(plain); got != "" {
+			t.Fatalf("call after GIT_DIR unset = %q, want empty", got)
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations after GIT_DIR unset = %d, want 2 (negative reused)", got)
+		}
+	})
+
+	t.Run("env guard re-probes cached positive", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		repo := filepath.Join(root, "repo")
+		sub := filepath.Join(repo, "sub")
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t, `echo true`, 0)
+		cache := &GitSkipCache{}
+		if got := cache.SkipReason(sub); got != gitSkipInsideWorkTree {
+			t.Fatalf("first call = %q, want %q", got, gitSkipInsideWorkTree)
+		}
+		t.Setenv("GIT_WORK_TREE", root)
+		if got := cache.SkipReason(sub); got != gitSkipInsideWorkTree {
+			t.Fatalf("call with GIT_WORK_TREE = %q, want %q", got, gitSkipInsideWorkTree)
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations with GIT_WORK_TREE = %d, want 2", got)
+		}
+		if err := os.Unsetenv("GIT_WORK_TREE"); err != nil {
+			t.Fatal(err)
+		}
+		cache.SkipReason(sub)
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations after GIT_WORK_TREE unset = %d, want 2 (positive reused)", got)
+		}
+	})
+
+	t.Run("path aliases reuse and distinct basenames do not collide", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		if err := os.MkdirAll(filepath.Join(root, "proj"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "other", "proj"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t, `echo "fatal: not a git repository" >&2`, 128)
+		t.Chdir(root)
+		cache := &GitSkipCache{}
+		if got := cache.SkipReason(""); got != "" {
+			t.Fatalf("empty target = %q, want empty", got)
+		}
+		if got := fakeGitLogCount(t, log); got != 0 {
+			t.Fatalf("empty target invoked git %d times, want 0", got)
+		}
+		for _, spelling := range []string{"proj", filepath.Join(root, "proj"), "./proj/"} {
+			if got := cache.SkipReason(spelling); got != "" {
+				t.Fatalf("SkipReason(%q) = %q, want empty", spelling, got)
+			}
+		}
+		if got := fakeGitLogCount(t, log); got != 1 {
+			t.Fatalf("alias invocations = %d, want 1", got)
+		}
+		if got := cache.SkipReason(filepath.Join("other", "proj")); got != "" {
+			t.Fatalf("other/proj = %q, want empty", got)
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("distinct basename invocations = %d, want 2", got)
+		}
+	})
+
+	t.Run("symlink parent misses without wrong reuse", func(t *testing.T) {
+		isolateGitEnv(t)
+		root := t.TempDir()
+		skipIfAncestorHasGitMarker(t, root)
+		plain := filepath.Join(root, "plain")
+		repo := filepath.Join(root, "repo")
+		sub := filepath.Join(repo, "sub")
+		if err := os.MkdirAll(plain, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(sub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(repo, link); err != nil {
+			t.Fatal(err)
+		}
+		_, log := fakeGitWithLog(t, `echo "fatal: not a git repository" >&2`, 128)
+		cache := &GitSkipCache{}
+		if got := cache.SkipReason(plain); got != "" {
+			t.Fatalf("plain target = %q, want empty", got)
+		}
+		if got := cache.SkipReason(filepath.Join(link, "sub")); got != gitSkipInsideWorkTree {
+			t.Fatalf("symlinked repo target = %q, want %q", got, gitSkipInsideWorkTree)
+		}
+		if got := fakeGitLogCount(t, log); got != 2 {
+			t.Fatalf("rev-parse invocations = %d, want 2 (symlink alias missed safely)", got)
+		}
+	})
+}
+
+func TestGitSkipCacheConcurrentTargets(t *testing.T) { //nolint:cyclop // concurrent shared-cache assertion matrix
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fake git script")
+	}
+	isolateGitEnv(t)
+	root := t.TempDir()
+	skipIfAncestorHasGitMarker(t, root)
+	plain := filepath.Join(root, "plain")
+	repo := filepath.Join(root, "repo")
+	marked := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(plain, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(marked, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	writeFakeGit(t, binDir, `echo "fatal: not a git repository" >&2`, 128)
+	t.Setenv("PATH", binDir)
+
+	cache := &GitSkipCache{}
+	errCh := make(chan string, 32)
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if i%2 == 0 {
+					if got := cache.SkipReason(plain); got != "" {
+						errCh <- fmt.Sprintf("plain target = %q, want empty", got)
+						return
+					}
+					continue
+				}
+				if got := cache.SkipReason(marked); got != gitSkipInsideWorkTree {
+					errCh <- fmt.Sprintf("marked target = %q, want %q", got, gitSkipInsideWorkTree)
+					return
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Error(msg)
+	}
 }
