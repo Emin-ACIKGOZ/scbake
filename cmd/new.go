@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"scbake/internal/core"
 	"scbake/internal/filesystem/transaction"
+	"scbake/internal/preflight"
 	"scbake/internal/templateregistry"
 	"scbake/internal/types"
 	"scbake/internal/ui"
@@ -202,7 +203,7 @@ func validateTargetAvailable(projectName string) error {
 // validateNewSelection performs every flag and override-directory check that
 // must fail before `new` mutates the filesystem (SCB-012). It returns the
 // parsed --set values and the resolved template override directory.
-func validateNewSelection(projectName string) (map[string]string, string, error) {
+func validateNewSelection(projectName string, gitSkipCache *preflight.GitSkipCache) (map[string]string, string, error) {
 	setVars, err := parseSetFlags(newSetFlag)
 	if err != nil {
 		return nil, "", err
@@ -236,7 +237,7 @@ func validateNewSelection(projectName string) (map[string]string, string, error)
 	// nearest existing ancestor until then) rather than "." so validation and
 	// the post-chdir apply share one skip/identity decision. An existing work
 	// tree needs no identity because the template will be skipped.
-	if err := validateGitSelection(projectName); err != nil {
+	if err := validateGitSelection(projectName, gitSkipCache); err != nil {
 		return nil, "", err
 	}
 	// Preserve the baseline existing-directory precedence: this check used to
@@ -249,11 +250,11 @@ func validateNewSelection(projectName string) (map[string]string, string, error)
 
 // validateGitSelection checks the git template's prerequisite identity before
 // `new` writes anything, including in a dry run.
-func validateGitSelection(projectName string) error {
+func validateGitSelection(projectName string, gitSkipCache *preflight.GitSkipCache) error {
 	if !containsTemplate(newWithFlag, "git") {
 		return nil
 	}
-	return util.SanitizeError(core.CheckGitPrerequisites(projectName))
+	return util.SanitizeError(core.CheckGitPrerequisitesWithSkipCache(projectName, gitSkipCache))
 }
 
 // newTargetPath returns the planning path for a new project. A real run has
@@ -274,7 +275,8 @@ func runNew(ctx context.Context, projectName string, dirCreated *bool) error {
 		return fmt.Errorf("invalid project name: %w", err)
 	}
 
-	setVars, resolvedTemplateDir, err := validateNewSelection(projectName)
+	gitSkipCache := &preflight.GitSkipCache{}
+	setVars, resolvedTemplateDir, err := validateNewSelection(projectName, gitSkipCache)
 	if err != nil {
 		return err
 	}
@@ -318,6 +320,7 @@ func runNew(ctx context.Context, projectName string, dirCreated *bool) error {
 		Ctx:                 ctx,
 		NewProject:          true,
 		AllowAncestorSearch: allowAncestorSearch,
+		GitSkipCache:        gitSkipCache,
 	}
 
 	if err := core.RunApply(rc, reporter); err != nil {
