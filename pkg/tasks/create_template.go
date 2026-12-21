@@ -1006,7 +1006,7 @@ func trackBaseAncestors(tc types.TaskContext, absPath string) error {
 // for a three-way merge. The bytes are stored exactly as rendered; EOL
 // normalization applies only to hashing and merge inputs. It is tracked by the
 // transaction so a rollback removes or restores it alongside the file it mirrors.
-func writeBaseShadow(tc types.TaskContext, ledgerKey string, content []byte) error {
+func writeBaseShadow(tc types.TaskContext, ledgerKey string, content []byte) error { //nolint:cyclop // exact-byte skip plus baseline tracking and ensure paths
 	root, ok := baseShadowRoot(tc, ledgerKey)
 	if !ok {
 		return nil
@@ -1017,6 +1017,22 @@ func writeBaseShadow(tc types.TaskContext, ledgerKey string, content []byte) err
 	absPath, err := baseShadowPath(root, ledgerKey)
 	if err != nil {
 		return fmt.Errorf("invalid base shadow path for %s: %w", ledgerKey, err)
+	}
+	// Skip only the redundant backup and rewrite when the existing base is
+	// already the exact rendered bytes and passes the write-safety preflight.
+	info, statErr := os.Lstat(absPath)
+	if statErr == nil && info.Mode().IsRegular() && info.Size() == int64(len(content)) {
+		existing, readErr := fileutil.SafeReadFileLimit(root, absPath, fileutil.MaxInputBytes)
+		if readErr == nil && bytes.Equal(existing, content) {
+			f, openErr := fileutil.SafeOpenFile(root, absPath, os.O_WRONLY, 0)
+			if openErr == nil {
+				_ = f.Close()
+				if !shouldEnsureInternalState(tc, ledgerKey) {
+					return nil
+				}
+				return ensureInternalStateIgnored(tc, root)
+			}
+		}
 	}
 	if err := tc.Tx.TrackWrite(absPath, content); err != nil {
 		return fmt.Errorf("failed to track base shadow %s: %w", absPath, err)
