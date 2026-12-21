@@ -64,11 +64,8 @@ func (t *AppendFileTask) Execute(tc types.TaskContext) error {
 		return err
 	}
 
-	if err := trackTaskFile(tc, absPath, t.FilePath); err != nil {
-		return err
-	}
-
-	// Check if file exists
+	// Check if file exists before creating any journal/backup state. An
+	// existing no-op target and a dry run mutate nothing.
 	existingContent, exists, err := t.readAppendTarget(tc)
 	if err != nil {
 		return err
@@ -81,6 +78,13 @@ func (t *AppendFileTask) Execute(tc types.TaskContext) error {
 	// standalone, line-aligned block. A plain substring match is not enough:
 	// content that merely occurs inside unrelated text must still be appended.
 	if contentAlreadyPresent(string(existingContent), t.Content) || tc.DryRun {
+		if tc.Tx != nil && !tc.DryRun {
+			// Keep the baseline write-safety preflight for no-op targets without
+			// creating the backup/journal state a real mutation needs.
+			if err := fileutil.ValidateWriteTarget(tc.TargetPath, t.FilePath); err != nil {
+				return fmt.Errorf("failed to track file %s: %w", t.FilePath, err)
+			}
+		}
 		return nil
 	}
 

@@ -1,8 +1,11 @@
 package tasks
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"scbake/internal/filesystem/transaction"
 	"scbake/internal/types"
 	"scbake/internal/util/fileutil"
@@ -519,4 +522,287 @@ func TestAppendFileTask_PathTraversalRejected(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAppendFileTaskExistingNoOpHasNoTransactionResidue pins the no-op append
+// reorder: content already present creates no journal, backup, temp directory,
+// or write and keeps the target bytes and mtime unchanged.
+func TestAppendFileTaskExistingNoOpHasNoTransactionResidue(t *testing.T) {
+	cases := []struct {
+		name     string
+		existing string
+		content  string
+	}{
+		{name: "standalone block", existing: "line 1\nblock\n", content: "block"},
+		{name: "multiline", existing: "line 1\nalpha\nbeta\n", content: "alpha\nbeta"},
+		{name: "whitespace content", existing: "keep\n", content: "  "},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "noop.txt")
+			if err := os.WriteFile(path, []byte(tt.existing), fileutil.FilePerms); err != nil {
+				t.Fatal(err)
+			}
+			freezeAcceptedFile(t, path)
+
+			tx, err := transaction.New(root)
+			if err != nil {
+				t.Fatalf("transaction.New: %v", err)
+			}
+			task := &AppendFileTask{FilePath: "noop.txt", Content: tt.content, Desc: "noop", TaskPrio: 100}
+			tc := types.TaskContext{Ctx: t.Context(), TargetPath: root, Tx: tx}
+			if err := task.Execute(tc); err != nil {
+				t.Fatalf("Execute no-op append: %v", err)
+			}
+
+			assertAcceptedFileFrozen(t, path)
+			got, err := os.ReadFile(path) //nolint:gosec // test temp path
+			if err != nil {
+				t.Fatalf("read target: %v", err)
+			}
+			if string(got) != tt.existing {
+				t.Fatalf("target bytes = %q, want %q", got, tt.existing)
+			}
+			if _, err := os.Stat(filepath.Join(root, fileutil.InternalDir, fileutil.TmpDir)); !os.IsNotExist(err) {
+				t.Fatalf("no-op append left transaction temp residue: %v", err)
+			}
+			if err := transaction.CheckPending(root); err != nil {
+				t.Fatalf("no-op append left pending transaction: %v", err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("commit no-op transaction: %v", err)
+			}
+		})
+	}
+}
+
+// TestAppendFileTaskMissingWritesSingleHashCreateRecord pins the single
+// hash-bearing create record written before the missing file is created, and
+// rollback removal of the created file.
+func TestAppendFileTaskMissingWritesSingleHashCreateRecord(t *testing.T) { //nolint:cyclop // journal parsing and rollback assertions
+	root := t.TempDir()
+	tx, err := transaction.New(root)
+	if err != nil {
+		t.Fatalf("transaction.New: %v", err)
+	}
+	const content = "fresh\n"
+	task := &AppendFileTask{FilePath: "fresh.txt", Content: content, Desc: "create", TaskPrio: 100}
+	tc := types.TaskContext{Ctx: t.Context(), TargetPath: root, Tx: tx}
+	if err := task.Execute(tc); err != nil {
+		t.Fatalf("Execute missing append: %v", err)
+	}
+
+	if got, err := os.ReadFile(filepath.Join(root, "fresh.txt")); err != nil { //nolint:gosec // test temp path
+		t.Fatalf("read created target: %v", err)
+	} else if string(got) != content {
+		t.Fatalf("created bytes = %q, want %q", got, content)
+	}
+
+	pending, err := transaction.ListPending(root)
+	if err != nil {
+		t.Fatalf("ListPending: %v", err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("ListPending returned %d transactions, want 1", len(pending))
+	}
+	journal, err := os.ReadFile(filepath.Join(pending[0].Dir, "journal.jsonl"))
+	if err != nil {
+		t.Fatalf("read journal: %v", err)
+	}
+	type journalEntry struct {
+		Op   string `json:"op"`
+		Path string `json:"path"`
+		Hash string `json:"hash"`
+	}
+	var records []journalEntry
+	for _, line := range strings.Split(strings.TrimSpace(string(journal)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec journalEntry
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("parse journal line %q: %v", line, err)
+		}
+		if rec.Op != "" {
+			records = append(records, rec)
+		}
+	}
+	if len(records) != 1 {
+		t.Fatalf("journal entries = %+v, want exactly one create record", records)
+	}
+	if records[0].Op != "create" || records[0].Path != "fresh.txt" || records[0].Hash != rawSHA256([]byte(content)) {
+		t.Fatalf("journal entry = %+v, want create fresh.txt with raw hash %s", records[0], rawSHA256([]byte(content)))
+	}
+
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "fresh.txt")); !os.IsNotExist(err) {
+		t.Fatalf("rollback kept created file: %v", err)
+	}
+}
+
+// TestAppendFileTaskNoOpSafetyDeltas pins the approved fail-closed error and
+// residue deltas for existing no-op targets, plus read-only success, without
+// creating a backup, journal, temp directory, or target mutation.
+func TestAppendFileTaskNoOpSafetyDeltas(t *testing.T) { //nolint:cyclop // platform safety matrix
+	runNoOp := func(t *testing.T, root, rel, content string) error {
+		t.Helper()
+		tx, err := transaction.New(root)
+		if err != nil {
+			t.Fatalf("transaction.New: %v", err)
+		}
+		task := &AppendFileTask{FilePath: rel, Content: content, Desc: "safety no-op", TaskPrio: 100}
+		tc := types.TaskContext{Ctx: t.Context(), TargetPath: root, Tx: tx}
+		execErr := task.Execute(tc)
+		if _, err := os.Stat(filepath.Join(root, fileutil.InternalDir, fileutil.TmpDir)); !os.IsNotExist(err) {
+			t.Fatalf("rejected or no-op append left transaction temp residue: %v", err)
+		}
+		if err := transaction.CheckPending(root); err != nil {
+			t.Fatalf("rejected or no-op append left pending transaction: %v", err)
+		}
+		if execErr == nil {
+			if err := tx.Commit(); err != nil {
+				t.Fatalf("commit no-op transaction: %v", err)
+			}
+		}
+		return execErr
+	}
+
+	t.Run("hardlink no-op fails closed", func(t *testing.T) {
+		if runtime.GOOS == osWindows {
+			t.Skip("hard-link counting not supported uniformly on Windows")
+		}
+		root := t.TempDir()
+		outside := t.TempDir()
+		const content = "block\n"
+		victim := filepath.Join(outside, "victim.txt")
+		if err := os.WriteFile(victim, []byte(content), fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(victim, filepath.Join(root, "hard.txt")); err != nil {
+			t.Skipf("hard links unavailable: %v", err)
+		}
+		err := runNoOp(t, root, "hard.txt", "block")
+		if err == nil {
+			t.Fatal("hard-linked no-op target succeeded, want refusal")
+		}
+		if !strings.Contains(err.Error(), "failed to track file hard.txt") ||
+			!strings.Contains(err.Error(), "file has 2 hard links") {
+			t.Fatalf("hardlink error = %q, want ValidateWriteTarget hardlink refusal", err)
+		}
+		if got, readErr := os.ReadFile(victim); readErr != nil { //nolint:gosec // test temp path
+			t.Fatalf("read hardlink victim: %v", readErr)
+		} else if string(got) != content {
+			t.Fatalf("hardlink victim changed: %q", got)
+		}
+	})
+
+	t.Run("symlink no-op fails at read", func(t *testing.T) {
+		requireSymlinks(t)
+		root := t.TempDir()
+		const content = "block\n"
+		target := filepath.Join(root, "real.txt")
+		if err := os.WriteFile(target, []byte(content), fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, "sym.txt")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		err := runNoOp(t, root, "sym.txt", "block")
+		if err == nil {
+			t.Fatal("symlinked no-op target succeeded, want refusal")
+		}
+		if !strings.Contains(err.Error(), "failed to read file sym.txt") ||
+			!strings.Contains(err.Error(), "too many levels of symbolic links") {
+			t.Fatalf("symlink error = %q, want read no-follow refusal", err)
+		}
+		if got, readErr := os.ReadFile(target); readErr != nil { //nolint:gosec // test temp path
+			t.Fatalf("read symlink target: %v", readErr)
+		} else if string(got) != content {
+			t.Fatalf("symlink target changed: %q", got)
+		}
+	})
+
+	t.Run("fifo no-op fails at read", func(t *testing.T) {
+		if runtime.GOOS == osWindows {
+			t.Skip("FIFO creation requires Unix")
+		}
+		mkfifo, err := exec.LookPath("mkfifo")
+		if err != nil {
+			t.Skipf("mkfifo unavailable: %v", err)
+		}
+		root := t.TempDir()
+		if err := exec.CommandContext(t.Context(), mkfifo, filepath.Join(root, "fifo.txt")).Run(); err != nil { //nolint:gosec // mkfifo resolved from PATH for the Unix FIFO fixture
+			t.Skipf("cannot create FIFO: %v", err)
+		}
+		err = runNoOp(t, root, "fifo.txt", "block")
+		if err == nil {
+			t.Fatal("FIFO no-op target succeeded, want refusal")
+		}
+		if !strings.Contains(err.Error(), "failed to read file fifo.txt") ||
+			!strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("FIFO error = %q, want read non-regular refusal", err)
+		}
+	})
+
+	t.Run("unreadable no-op fails at read", func(t *testing.T) {
+		if runtime.GOOS == osWindows {
+			t.Skip("Unix permission semantics required")
+		}
+		root := t.TempDir()
+		path := filepath.Join(root, "unreadable.txt")
+		const content = "block\n"
+		if err := os.WriteFile(path, []byte(content), fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, fileutil.FilePerms) })
+		if _, err := os.ReadFile(path); err == nil { //nolint:gosec // test temp path
+			t.Skip("permissions are not enforced for this user")
+		}
+		err := runNoOp(t, root, "unreadable.txt", "block")
+		if err == nil {
+			t.Fatal("unreadable no-op target succeeded, want refusal")
+		}
+		if !strings.Contains(err.Error(), "failed to read file unreadable.txt") ||
+			!strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("unreadable error = %q, want read permission refusal", err)
+		}
+		if err := os.Chmod(path, fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
+		if got, readErr := os.ReadFile(path); readErr != nil { //nolint:gosec // test temp path
+			t.Fatalf("read target: %v", readErr)
+		} else if string(got) != content {
+			t.Fatalf("unreadable target changed: %q", got)
+		}
+	})
+
+	t.Run("read-only regular no-op succeeds", func(t *testing.T) {
+		if runtime.GOOS == osWindows {
+			t.Skip("Unix permission semantics required")
+		}
+		root := t.TempDir()
+		path := filepath.Join(root, "readonly.txt")
+		const content = "block\n"
+		if err := os.WriteFile(path, []byte(content), fileutil.FilePerms); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o444); err != nil { //nolint:gosec // read-only target fixture under test
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, fileutil.FilePerms) })
+		if err := runNoOp(t, root, "readonly.txt", "block"); err != nil {
+			t.Fatalf("read-only no-op failed: %v", err)
+		}
+		if got, err := os.ReadFile(path); err != nil { //nolint:gosec // test temp path
+			t.Fatalf("read target: %v", err)
+		} else if string(got) != content {
+			t.Fatalf("read-only target changed: %q", got)
+		}
+	})
 }
