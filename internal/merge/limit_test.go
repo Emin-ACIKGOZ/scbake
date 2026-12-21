@@ -42,7 +42,7 @@ func TestCountLinesMatchesSplitLines(t *testing.T) {
 		[]byte("x\r\ny"), []byte("x\ry\n"),
 	}
 	for i, edge := range edges {
-		if got, want := countLines(edge), len(splitLines(edge)); got != want {
+		if got, want := countLines(edge), len(splitLines(edge, countLines(edge))); got != want {
 			t.Fatalf("edge %d countLines(%q) = %d, len(splitLines) = %d", i, edge, got, want)
 		}
 	}
@@ -57,7 +57,7 @@ func TestCountLinesMatchesSplitLines(t *testing.T) {
 		for j := range b {
 			b[j] = alphabet[rng.Intn(len(alphabet))]
 		}
-		if got, want := countLines(b), len(splitLines(b)); got != want {
+		if got, want := countLines(b), len(splitLines(b, countLines(b))); got != want {
 			t.Fatalf("random %d len=%d countLines=%d len(splitLines)=%d data=%q", i, len(b), got, want, b)
 		}
 	}
@@ -247,6 +247,22 @@ func TestMergeNormalOutputGolden(t *testing.T) {
 			theirs:     "x\ny",
 			want:       "x\ny\nz",
 			wantStatus: Clean,
+		},
+		{
+			name:       "duplicate-line tie preserves exact conflict",
+			base:       "a\na\n",
+			ours:       "b\na\n",
+			theirs:     "a\n",
+			want:       "<<<<<<< local\nb\na\n=======\na\n>>>>>>> template\n",
+			wantStatus: Conflict,
+		},
+		{
+			name:       "common suffix does not alter tie-breaking",
+			base:       "b\n",
+			ours:       "b\nb\n",
+			theirs:     "b\na\n",
+			want:       "b\n<<<<<<< local\nb\n=======\na\n>>>>>>> template\n",
+			wantStatus: Conflict,
 		},
 	}
 	for _, tc := range cases {

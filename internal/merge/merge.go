@@ -20,7 +20,8 @@ import (
 )
 
 // MaxCells bounds the LCS table (base lines x changed lines) so a merge cannot
-// allocate an unbounded O(n*m) table. 4M cells is roughly 32 MiB of ints.
+// allocate an unbounded O(n*m) table. 4M int32 cells are 16 MB (~15.3 MiB); the
+// line-capped flat (n+1)*(m+1) table is at most 5,000,005 entries (~19.1 MiB).
 const MaxCells = 4_000_000
 
 // MaxMergeLines is the documented maximum number of lines in each merge input:
@@ -65,38 +66,30 @@ func Merge(base, ours, theirs []byte) ([]byte, Status) {
 // allocated. Equal-side identity cases resolve first so the existing Clean
 // zero-copy identity laws hold even when an input is above a cap; inputs above
 // a cap that actually reach diff/line processing return NotText.
-func mergeWithLimits(base, ours, theirs []byte, maxBytes int64, maxLines int) ([]byte, Status) {
+func mergeWithLimits(base, ours, theirs []byte, maxBytes int64, maxLines int) ([]byte, Status) { //nolint:cyclop // linear pipeline of documented identity, cap, binary, and diff guards
 	if out, ok := trivialMerge(base, ours, theirs); ok {
 		return out, Clean
+	}
+	if int64(len(base)) > maxBytes || int64(len(ours)) > maxBytes || int64(len(theirs)) > maxBytes {
+		return nil, NotText
 	}
 	if isBinary(base) || isBinary(ours) || isBinary(theirs) {
 		return nil, NotText
 	}
-
-	if !inputsWithinLimits(base, ours, theirs, maxBytes, maxLines) {
+	bln, oln, tln := countLines(base), countLines(ours), countLines(theirs)
+	if bln > maxLines || oln > maxLines || tln > maxLines {
 		return nil, NotText
 	}
-	if exceedsCellBudget(countLines(base), max(countLines(ours), countLines(theirs))) {
+	if exceedsCellBudget(bln, max(oln, tln)) {
 		return nil, NotText
 	}
 
-	bl, ol, tl := splitLines(base), splitLines(ours), splitLines(theirs)
+	bl, ol, tl := splitLines(base, bln), splitLines(ours, oln), splitLines(theirs, tln)
 	merged, conflicted := mergeRegions(bl, changedRegions(bl, ol), changedRegions(bl, tl))
 	if conflicted {
 		return merged, Conflict
 	}
 	return merged, Clean
-}
-
-// inputsWithinLimits applies the per-input byte and line caps without
-// allocating line slices.
-func inputsWithinLimits(base, ours, theirs []byte, maxBytes int64, maxLines int) bool {
-	for _, input := range [][]byte{base, ours, theirs} {
-		if int64(len(input)) > maxBytes || countLines(input) > maxLines {
-			return false
-		}
-	}
-	return true
 }
 
 // exceedsCellBudget reports whether base lines times changed lines would
@@ -142,20 +135,24 @@ func isBinary(data []byte) bool {
 
 // splitLines splits data into line tokens, each including its trailing '\n'
 // except possibly the last. Concatenating the tokens reproduces data exactly.
-func splitLines(data []byte) []string {
+func splitLines(data []byte, lineCount int) []string {
 	if len(data) == 0 {
 		return nil
 	}
-	var lines []string
+	lines := make([]string, 0, lineCount)
+	s := string(data)
 	start := 0
-	for i := 0; i < len(data); i++ {
-		if data[i] == '\n' {
-			lines = append(lines, string(data[start:i+1]))
-			start = i + 1
+	for {
+		i := strings.IndexByte(s[start:], '\n')
+		if i < 0 {
+			break
 		}
+		end := start + i + 1
+		lines = append(lines, s[start:end])
+		start = end
 	}
-	if start < len(data) {
-		lines = append(lines, string(data[start:]))
+	if start < len(s) {
+		lines = append(lines, s[start:])
 	}
 	return lines
 }
@@ -187,47 +184,53 @@ func changedRegions(base, other []string) []region {
 }
 
 // lcsMatches returns the index pairs of a longest common subsequence of a and
-// b. It uses an O(n*m) dynamic program; callers bound the input size.
-func lcsMatches(a, b []string) [][2]int {
-	if len(a) == 0 || len(b) == 0 {
+// b. It uses an O(n*m) dynamic program; callers bound the input size. Under the
+// MaxMergeLines and MaxCells guards the LCS lengths fit int32 and the flat
+// table has at most 5,000,005 entries; all indices remain int.
+func lcsMatches(a, b []string) [][2]int { //nolint:cyclop // flat DP keeps explicit prefix, equality, and >= tie-break branches
+	n, m := len(a), len(b)
+	if n == 0 || m == 0 {
 		return nil
 	}
-	return backtrackLCS(a, b, lcsTable(a, b))
-}
-
-// lcsTable returns dp where dp[i][j] is the length of the LCS of a[i:] and b[j:].
-func lcsTable(a, b []string) [][]int {
-	n, m := len(a), len(b)
-	dp := make([][]int, n+1)
-	for i := range dp {
-		dp[i] = make([]int, m+1)
+	p := 0
+	for p < n && p < m && a[p] == b[p] {
+		p++
 	}
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			switch {
-			case a[i] == b[j]:
-				dp[i][j] = dp[i+1][j+1] + 1
-			case dp[i+1][j] >= dp[i][j+1]:
-				dp[i][j] = dp[i+1][j]
-			default:
-				dp[i][j] = dp[i][j+1]
+	n -= p
+	m -= p
+	var dp []int32
+	lcsLen := 0
+	width := m + 1
+	if n > 0 && m > 0 {
+		dp = make([]int32, (n+1)*width)
+		for i := n - 1; i >= 0; i-- {
+			row := i * width
+			next := (i + 1) * width
+			for j := m - 1; j >= 0; j-- {
+				switch {
+				case a[p+i] == b[p+j]:
+					dp[row+j] = dp[next+j+1] + 1
+				case dp[next+j] >= dp[row+j+1]:
+					dp[row+j] = dp[next+j]
+				default:
+					dp[row+j] = dp[row+j+1]
+				}
 			}
 		}
+		lcsLen = int(dp[0])
 	}
-	return dp
-}
-
-// backtrackLCS walks the DP table to recover the matched index pairs.
-func backtrackLCS(a, b []string, dp [][]int) [][2]int {
-	matches := make([][2]int, 0, dp[0][0])
+	matches := make([][2]int, 0, p+lcsLen)
+	for i := 0; i < p; i++ {
+		matches = append(matches, [2]int{i, i})
+	}
 	i, j := 0, 0
-	for i < len(a) && j < len(b) {
+	for i < n && j < m {
 		switch {
-		case a[i] == b[j]:
-			matches = append(matches, [2]int{i, j})
+		case a[p+i] == b[p+j]:
+			matches = append(matches, [2]int{p + i, p + j})
 			i++
 			j++
-		case dp[i+1][j] >= dp[i][j+1]:
+		case dp[(i+1)*width+j] >= dp[i*width+j+1]:
 			i++
 		default:
 			j++

@@ -280,6 +280,10 @@ func FuzzMergeIdentity(f *testing.F) {
 	f.Add([]byte(""), []byte("x"), []byte(""))
 	f.Add([]byte("x"), []byte("x"), []byte("y"))
 	f.Add([]byte{0, 1}, []byte{0}, []byte{1})
+	f.Add([]byte("a\na\n"), []byte("b\na\n"), []byte("a\n"))
+	f.Add([]byte("b\n"), []byte("b\nb\n"), []byte("b\na\n"))
+	f.Add([]byte("a\r\nb\r\nc"), []byte("A\r\nb\r\nc"), []byte("a\r\nb\r\nC"))
+	f.Add([]byte("a\n\xff\xfe\nb"), []byte("A\n\xff\xfe\nb"), []byte("a\n\xff\xfe\nB"))
 
 	seeds := []mergeFuzzSeed{
 		{
