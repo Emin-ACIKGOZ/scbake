@@ -1,0 +1,8 @@
+scbake_version = "v0.3.0"
+unmanaged_files = ["old.txt"]
+
+[managed_files]
+"main.go" = "pristine"
+
+[accepted_files]
+"main.go" = "accepted"
