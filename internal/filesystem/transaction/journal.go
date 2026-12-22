@@ -95,6 +95,9 @@ type PendingTransaction struct {
 	OwnerStart string
 	Alive      bool
 	Verified   bool
+	// RemovesRoot reports that recovering the transaction deletes the whole
+	// project root, as recovery of an interrupted `new` does.
+	RemovesRoot bool
 }
 
 // LivenessError returns the refusal for a pending transaction whose owner may
@@ -669,11 +672,12 @@ func ListPendingContext(ctx context.Context, rootPath string) ([]PendingTransact
 
 		state := processState(journal.PID, journal.OwnerStart)
 		pending = append(pending, PendingTransaction{
-			Dir:        dir,
-			PID:        journal.PID,
-			OwnerStart: journal.OwnerStart,
-			Alive:      state != proc.Dead,
-			Verified:   state == proc.Live,
+			Dir:         dir,
+			PID:         journal.PID,
+			OwnerStart:  journal.OwnerStart,
+			Alive:       state != proc.Dead,
+			Verified:    state == proc.Live,
+			RemovesRoot: journal.RemoveRoot,
 		})
 	}
 
@@ -710,6 +714,10 @@ type RecoverOptions struct {
 	// never overrides a transaction whose matching start token proves the
 	// owner is still running.
 	Force bool
+	// ForceRootRemoval permits recovery of a transaction that deletes the whole
+	// project root, as recovery of an interrupted `new` does. Without it such a
+	// transaction is refused under the root lock before anything is deleted.
+	ForceRootRemoval bool
 }
 
 // Recover rolls back every pending transaction under root. When discard is
@@ -765,7 +773,7 @@ func RecoverContextWithOptions(ctx context.Context, rootPath string, opts Recove
 		return discardTransactions(ctx, absRoot)
 	}
 
-	return recoverPendingTransactions(ctx, absRoot, opts.Force, lock.Release)
+	return recoverPendingTransactions(ctx, absRoot, opts, lock.Release)
 }
 
 // CanonicalRoot returns rootPath as an absolute, symlink-resolved path so
@@ -791,8 +799,8 @@ func CanonicalRoot(rootPath string) (string, error) {
 // recoverPendingTransactions refuses live transactions, then recovers each dead
 // one while checking the context between directories. release is called before
 // the staged bootstrap root is deleted so Windows can remove the lock file.
-func recoverPendingTransactions(ctx context.Context, rootPath string, force bool, release func() error) (int, error) {
-	pending, err := pendingTransactionsForRecovery(ctx, rootPath, force)
+func recoverPendingTransactions(ctx context.Context, rootPath string, opts RecoverOptions, release func() error) (int, error) {
+	pending, err := pendingTransactionsForRecovery(ctx, rootPath, opts)
 	if err != nil {
 		return 0, err
 	}
@@ -809,10 +817,11 @@ func recoverPendingTransactions(ctx context.Context, rootPath string, force bool
 }
 
 // pendingTransactionsForRecovery lists pending transactions and refuses any
-// live owner before recovery mutates the project. force permits an owner whose
-// PID exists but whose start token cannot be verified; a verified live owner
-// is always refused.
-func pendingTransactionsForRecovery(ctx context.Context, rootPath string, force bool) ([]PendingTransaction, error) {
+// live owner, and any root-removing transaction without ForceRootRemoval, before
+// recovery mutates the project. It runs under the root lock. opts.Force permits
+// an owner whose PID exists but whose start token cannot be verified; a verified
+// live owner is always refused.
+func pendingTransactionsForRecovery(ctx context.Context, rootPath string, opts RecoverOptions) ([]PendingTransaction, error) {
 	pending, err := ListPendingContext(ctx, rootPath)
 	if err != nil {
 		return nil, err
@@ -821,8 +830,14 @@ func pendingTransactionsForRecovery(ctx context.Context, rootPath string, force 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if err := p.LivenessError(); err != nil && (p.Verified || !force) {
+		if err := p.LivenessError(); err != nil && (p.Verified || !opts.Force) {
 			return nil, err
+		}
+		if p.RemovesRoot && !opts.ForceRootRemoval {
+			return nil, fmt.Errorf(
+				"recovering the interrupted 'new' in %q deletes project directory %q and every file in it; review it with 'scbake recover --dry-run', then rerun with --force",
+				p.Dir, rootPath,
+			)
 		}
 	}
 	return pending, nil

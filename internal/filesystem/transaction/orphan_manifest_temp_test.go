@@ -259,7 +259,7 @@ func TestRecoverInterruptedNewRemovesBootstrappedRoot(t *testing.T) {
 	}
 	markJournalOwnerDead(t, tx.tempDir, 1<<30)
 
-	recovered, err := Recover(root, false)
+	recovered, err := RecoverWithOptions(root, RecoverOptions{ForceRootRemoval: true})
 	if err != nil {
 		t.Fatalf("Recover: %v", err)
 	}

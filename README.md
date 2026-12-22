@@ -64,7 +64,8 @@ graph LR
   stop the child process, run the same rollback as an in-process error, and exit
   130/143. SIGKILL and other abrupt process termination bypass deferred cleanup,
   but the next run reports the interrupted transaction instead of treating it as
-  clean; `scbake recover` rolls it back from the on-disk journal.
+  clean; `scbake recover` rolls it back from the on-disk journal. Recovering an
+  interrupted `new` also needs `--force`.
 
 - **Prioritized Execution**  
   Tasks run in a defined order using **Priority Bands** (e.g., directory creation → language setup → universal config) to ensure dependencies are met.
@@ -690,14 +691,15 @@ A crash or `SIGKILL` can leave a transaction journal under
 interrupted run back with:
 
 ```bash
-scbake recover [--force] [--discard] [<path>]
+scbake recover [--dry-run] [--force] [--discard] [<path>]
 ```
 
-| Argument    | Description                                      | Default |
-| :---------- | :----------------------------------------------- | :------ |
-| `<path>`    | Project directory inside the manifest root       | `.`     |
-| `--force`   | Treat a live PID without a verifiable start token as stale | `false` |
-| `--discard` | Delete the transaction without restoring backups | `false` |
+| Argument    | Description                                                                                  | Default |
+| :---------- | :------------------------------------------------------------------------------------------- | :------ |
+| `<path>`    | Project directory inside the manifest root                                                   | `.`     |
+| `--dry-run` | List what recovery would delete, without deleting it                                         | `false` |
+| `--force`   | Treat a live PID without a verifiable start token as stale, and allow deleting an interrupted `new`'s project | `false` |
+| `--discard` | Delete the transaction without restoring backups                                             | `false` |
 
 Recovery refuses to touch a transaction whose process is still running or whose
 owner cannot be verified. A matching process start token proves the owner is
@@ -707,8 +709,10 @@ whose PID now belongs to a live process is refused by default; pass `--force`
 to treat that PID as stale and roll the transaction back from its backups, or
 `--discard` to delete it without restoring files. Use `--discard` only when the
 backups are known to be unusable; it deletes the transaction directory without
-restoring files. An interrupted `new` is removed as a whole after a successful
-recovery, matching the command's handled-error cleanup. Recovering a dead
+restoring files. Recovering an interrupted `new` deletes its whole project
+directory, so it refuses without `--force`. Run the same command with
+`--dry-run` to list the files that would be deleted, then rerun it with
+`--force`. Recovering a dead
 transaction also removes stale `scbake.toml.*.tmp` files left in the project
 root by a crashed manifest save; temps belonging to a live save are kept, and
 recovery stays read-only when no transaction exists. Owner liveness compares
