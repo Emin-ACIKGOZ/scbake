@@ -1,0 +1,6 @@
+scbake_version = ""
+
+[[projects]]
+name = "api"
+path = "."
+language = "go"

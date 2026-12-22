@@ -1,0 +1,13 @@
+scbake_version = "v0.3.0"
+
+[[projects]]
+name = "svc"
+path = "./nested"
+language = "go"
+
+[[templates]]
+name = "editorconfig"
+path = "./nested"
+
+[managed_files]
+"svc/nested/.editorconfig" = "0000000000000000000000000000000000000000000000000000000000000000"
