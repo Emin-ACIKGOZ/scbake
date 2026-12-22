@@ -262,13 +262,13 @@ func TestRecoverNewCompletesRootRemovalAfterCancellation(t *testing.T) {
 	markJournalOwnerDead(t, tx.tempDir, 1<<30)
 
 	ctx := &cancelWhenGoneContext{Context: context.Background(), path: tx.tempDir}
-	_, err = RecoverContext(ctx, root, false)
+	_, err = RecoverContextWithOptions(ctx, root, RecoverOptions{ForceRootRemoval: true})
 	if err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("RecoverContext error = %v, want nil or context.Canceled", err)
 	}
 
 	if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
-		if _, retryErr := RecoverContext(context.Background(), root, false); retryErr != nil {
+		if _, retryErr := RecoverContextWithOptions(context.Background(), root, RecoverOptions{ForceRootRemoval: true}); retryErr != nil {
 			t.Fatalf("retry after canceled root removal failed: %v", retryErr)
 		}
 		if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
@@ -308,7 +308,7 @@ func TestRecoverNewRetriesAfterRootRemovalFailure(t *testing.T) {
 		return errors.New("injected root removal failure")
 	}
 
-	if _, err := RecoverContext(context.Background(), root, false); err == nil {
+	if _, err := RecoverContextWithOptions(context.Background(), root, RecoverOptions{ForceRootRemoval: true}); err == nil {
 		t.Fatal("RecoverContext succeeded despite the injected root removal failure")
 	}
 	if _, statErr := os.Stat(root); statErr != nil {
@@ -319,7 +319,7 @@ func TestRecoverNewRetriesAfterRootRemovalFailure(t *testing.T) {
 	}
 
 	renameRootForRemoval = originalRename
-	recovered, err := RecoverContext(context.Background(), root, false)
+	recovered, err := RecoverContextWithOptions(context.Background(), root, RecoverOptions{ForceRootRemoval: true})
 	if err != nil {
 		t.Fatalf("retry after failed root removal failed: %v", err)
 	}
@@ -1025,7 +1025,7 @@ func TestRecoverRemoveRootThroughSymlinkedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recovered, err := Recover(alias, false)
+	recovered, err := RecoverWithOptions(alias, RecoverOptions{ForceRootRemoval: true})
 	if err != nil {
 		t.Fatalf("Recover through symlink failed: %v", err)
 	}

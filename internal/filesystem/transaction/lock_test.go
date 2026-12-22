@@ -638,7 +638,7 @@ func TestRecoverInterruptedNewRemovesRootWhileLocked(t *testing.T) {
 		t.Fatalf("Release() failed: %v", err)
 	}
 
-	recovered, err := RecoverContext(context.Background(), root, false)
+	recovered, err := RecoverContextWithOptions(context.Background(), root, RecoverOptions{ForceRootRemoval: true})
 	if err != nil {
 		t.Fatalf("RecoverContext failed: %v", err)
 	}
@@ -768,5 +768,53 @@ func TestAcquireRootLock_ErrorsEscapeControlPaths(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), `\u202e`) {
 		t.Errorf("lock error did not contain the escaped path: %q", err.Error())
+	}
+}
+
+// TestRecoverInterruptedNewRefusesRootRemovalWithoutForce verifies that
+// recovering a root-removing transaction without ForceRootRemoval refuses under
+// the lock, names --force, and leaves the project root and transaction intact.
+func TestRecoverInterruptedNewRefusesRootRemovalWithoutForce(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "demo")
+	if err := os.Mkdir(root, fileutil.DirPerms); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := NewWithOptions(root, Options{RemoveRootOnRecovery: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created := filepath.Join(root, "partial.txt")
+	if err := tx.TrackWrite(created, []byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(created, []byte("partial"), fileutil.PrivateFilePerms); err != nil {
+		t.Fatal(err)
+	}
+	markJournalOwnerDead(t, tx.tempDir, 1<<30)
+
+	recovered, err := RecoverWithOptions(root, RecoverOptions{})
+	if err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Fatalf("RecoverWithOptions without ForceRootRemoval error = %v, want refusal that names --force", err)
+	}
+	if recovered != 0 {
+		t.Errorf("refused recovery handled %d transactions, want 0", recovered)
+	}
+	if _, err := os.Stat(created); err != nil {
+		t.Fatalf("refused recovery removed the partial file: %v", err)
+	}
+	if _, err := os.Stat(tx.tempDir); err != nil {
+		t.Fatalf("refused recovery removed the transaction directory: %v", err)
+	}
+
+	recovered, err = RecoverContextWithOptions(context.Background(), root, RecoverOptions{ForceRootRemoval: true})
+	if err != nil {
+		t.Fatalf("RecoverContextWithOptions with ForceRootRemoval failed: %v", err)
+	}
+	if recovered != 1 {
+		t.Errorf("forced recovery handled %d transactions, want 1", recovered)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("forced recovery left the project root behind: %v", err)
 	}
 }
