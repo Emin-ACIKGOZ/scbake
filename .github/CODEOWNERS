@@ -17,11 +17,30 @@
 
 # Core engine
 /internal/core/              @Emin-ACIKGOZ
+/internal/drift/             @Emin-ACIKGOZ
+/internal/merge/             @Emin-ACIKGOZ
+
+# Transactions and file locking
 /internal/filesystem/        @Emin-ACIKGOZ
+/internal/util/filelock/     @Emin-ACIKGOZ
+
+# Manifest, provenance, and shared types
 /internal/manifest/          @Emin-ACIKGOZ
+/internal/provenance/        @Emin-ACIKGOZ
+/internal/types/             @Emin-ACIKGOZ
+
+# Schema and registry
 /internal/schema/            @Emin-ACIKGOZ
 /internal/templateregistry/  @Emin-ACIKGOZ
 
-# Documentation and repository metadata
+# Preflight, platform, utilities, version, UI
+/internal/preflight/         @Emin-ACIKGOZ
+/internal/proc/              @Emin-ACIKGOZ
+/internal/util/              @Emin-ACIKGOZ
+/internal/version/           @Emin-ACIKGOZ
+/internal/ui/                @Emin-ACIKGOZ
+
+# Documentation, tests, and repository metadata
 /docs/                       @Emin-ACIKGOZ
+/tests/                      @Emin-ACIKGOZ
 /.github/                    @Emin-ACIKGOZ

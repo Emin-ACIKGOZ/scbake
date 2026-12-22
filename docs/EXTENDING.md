@@ -82,8 +82,15 @@ func (h *Handler) GetTasks(_ string, _ string, _ string, _ map[string]string) ([
 }
 ```
 
-That's it. Your handler is a single Go struct that implements two methods:
+That's it. Your handler is a single Go struct that implements the one required
+`Handler` method:
 - `GetTasks(targetPath string, templateDir string, registryCacheDir string, vars map[string]string) ([]types.Task, error)` - Returns the tasks to execute. `vars` carries only the explicit `--set` values (see [Consuming variables](#consuming-variables)).
+
+Tooling template handlers implement the same one-method `Handler` without the
+`vars` parameter: `GetTasks(targetPath, templateDir, registryCacheDir string)`.
+Additional capabilities (registry policy, schema, template files, discovery
+metadata, compatibility) are optional interfaces, described below. API
+stability follows the repository's pre-1.0 compatibility policy.
 
 If your handler reads template files **while building the plan** (instead of
 creating `CreateTemplateTask`, which resolves at execution time), implement the
@@ -217,7 +224,9 @@ Each call to `seq.Next()` gives you the next available priority in your band. Ta
 
 ## Available Task Types
 
-The `pkg/tasks` package provides six reusable task types. Use them to compose your handler:
+The `pkg/tasks` package provides six reusable task types, and the `compliance`
+package provides the managed-file writer `LicenseTask` (`pkg/templates/compliance`)
+for `LICENSE` generation/repair. Use them to compose your handler:
 
 ### 1. **CreateTemplateTask** - Create files from templates
 
@@ -264,9 +273,10 @@ deliberately. To keep the historical first-project behavior:
 Use `.Projects` only for legacy compatibility or when you intentionally need
 the full manifest list.
 
-### 2. **ExecCommandTask** - Run shell commands
+### 2. **ExecCommandTask** - Run external commands (no shell)
 
-Use this to execute commands:
+Use this to execute commands directly with `exec.CommandContext` (argv, **no
+shell interpretation**):
 
 ```go
 plan = append(plan, &tasks.ExecCommandTask{
@@ -282,10 +292,14 @@ plan = append(plan, &tasks.ExecCommandTask{
 - `RunInTarget: true` - Run in the project directory (not scbake's directory)
 - `Cmd` and `Args` - The command to execute (no shell interpretation, so it's safe)
 - `PredictedCreated` - Files or directories this command may create or modify. Missing regular files are snapshotted after the command and removed on rollback only when their bytes still match. Existing regular files are restored with their content and mode. A missing directory is removed on rollback only when empty, so a directory populated by the command is kept as residue; declare individual files rather than a parent directory. Existing directories are not snapshotted.
-- `ArchivePath` - Optional zip archive whose entries, and any missing ancestor directories, are tracked before extraction.
+- `ArchivePath` - Optional zip archive whose entry names/paths and missing ancestor directories are tracked before extraction. Only entry names/paths are validated: modes, sizes, entry counts, and symlink/special entries are not checked, and external `unzip` is trusted (it may create symlinks/special entries); tar extraction can truncate silently at the per-entry cap.
 
 Commands that write outside declared paths, pre-existing dependency trees such
-as `node_modules`, and tool caches remain outside the transaction.
+as `node_modules`, and tool caches remain outside the transaction. `Validate` is
+a documented no-op, so dry-run cannot predict command failures or missing
+binaries. Child processes inherit the environment
+except `SCBAKE_REGISTRY_TOKEN_*` (other secrets are inherited), and child stderr
+is captured raw up to 4 KiB in error strings.
 
 ### 3. **CreateDirTask** - Create directories
 
@@ -370,6 +384,17 @@ The staging leaf is named after the resolved (symlink-free) target basename so
 generators that derive a package name from the working directory keep the
 expected name. The task preflights existing top-level destinations and fails
 before moving anything instead of overwriting them.
+
+### 7. **LicenseTask** (`pkg/templates/compliance`)
+
+`LicenseTask` is the compliance template's managed writer for `LICENSE`
+(`WritesManagedFile() true`, output `LICENSE`). It requires manifest
+`license`/`copyright_holder` metadata, renders from the embedded SPDX snapshot
+with the current year, and participates in `update`/`drift --repair` replay and
+the `.scbake-base` ledger. A clean `LICENSE` is skipped on update with base
+repair only; changing license terms requires `apply --with compliance` or
+removing `LICENSE` before `update`. Over-cap update and unknown license IDs fail
+closed.
 
 ---
 
@@ -527,7 +552,8 @@ type Handler struct{}
 func (h *Handler) SchemaFS() embed.FS   { return myTemplates }
 func (h *Handler) SchemaPath() string   { return "schema.json" }
 
-func (h *Handler) GetTasks(_ string, _ string, _ string) ([]types.Task, error) {
+// Language handlers take the vars map; template handlers omit it.
+func (h *Handler) GetTasks(_ string, _ string, _ string, _ map[string]string) ([]types.Task, error) {
     // ...
 }
 ```
@@ -650,10 +676,16 @@ even `go mod edit` fail while it tries to download that toolchain. Plain
 
 | Field        | Values                     | Description                          |
 | :----------- | :------------------------- | :----------------------------------- |
-| `type`       | `string`, `number`, `boolean` | Expected input type               |
+| `type`       | `string`, `number`, `boolean` | Expected input type; `number` accepts ASCII digits only (no sign/decimal), `boolean` is `true`/`false`; unknown types silently behave as `string` |
 | `required`   | `true`, `false`            | Must be provided by the user         |
 | `default`    | any string                 | Used when the user omits the value; must satisfy `type`, `pattern`, and `enum` or validation fails |
+| `pattern`    | regex string               | Value must match the regular expression |
+| `enum`       | list of strings            | Value must equal one of the listed strings |
 | `description`| text                       | Human-readable documentation         |
+
+`schema.json` has no schema version; unknown JSON fields are ignored/dropped on
+save, duplicate keys resolve defaults in selection order, and extra metadata
+keys not declared by selected schemas are not rejected.
 
 ---
 
@@ -769,16 +801,19 @@ Register("python_linter", &python_linter.Handler{})
 
 ## Best Practices
 
-### 1. **Make handlers idempotent**
+### 1. **Make handlers idempotent and explicit about conflicts**
 
 If a user runs the same handler twice, it should be safe:
 
 ```go
-// Good: CreateTemplateTask overwrites by default, InsertXMLTask checks for duplicates
+// Good: CreateTemplateTask is state-aware, not unconditional overwrite.
+// new/apply default conflict strategy is fail; update/drift --repair default
+// is merge. Existing modified files fail by default; identical/untracked
+// canonical content is adopted; --conflict-strategy artifact/merge/overwrite/
+// keep-local changes the decision.
 plan = append(plan, &tasks.CreateTemplateTask{
 	TemplatePath: "...",
 	OutputPath:   "...",
-	// If the file exists, it's overwritten (idempotent)
 })
 
 // Good: InsertXMLTask prevents duplicate insertions automatically

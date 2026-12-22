@@ -24,10 +24,14 @@ Core does one thing well:
 - The planner, executor, and transaction/rollback system.
 - The `Handler` / `Task` interfaces and the built-in task types
   (`CreateTemplateTask`, `AppendFileTask`, `ExecCommandTask`,
-  `CreateDirTask`, `InsertXMLTask`, `ScaffoldTask`).
+  `CreateDirTask`, `InsertXMLTask`, `ScaffoldTask`) plus the compliance managed
+  writer `LicenseTask` (`pkg/templates/compliance`). `CreateTemplateTask` and
+  `LicenseTask` are the managed-file writers replayed by `update`/`drift --repair`.
 - Manifest loading, the monorepo root-discovery algorithm, and conflict strategies.
 - Template resolution, the registry/cache, and schema validation.
-- The CLI surface (`new`, `apply`, `list`, `template`), output, and exit codes.
+- The CLI surface (`new`, `apply`, `update`, `drift`, `accept`, `unmanage`,
+  `recover`, `list`, `template`, plus `help`/`completion`/`--version`), output,
+  and exit codes.
 - Path safety, rollback behavior, and the general safety guarantees.
 
 ## Out of scope (extensions)

@@ -70,11 +70,24 @@ The installer will:
 
 ### Supported Platforms
 
-| OS | Architecture | Status |
+Release assets are published for Linux, macOS, and Windows on amd64 and arm64.
+Runtime test coverage is narrower than the asset list: CI runs the full
+`go test -v -race ./...` suite on Linux amd64 and macOS arm64, while Windows
+amd64 runs package tests only (excluding `./tests`, no `-race`). Linux arm64,
+Windows arm64, macOS/darwin amd64, BSD, and other runtime targets are unverified
+(cross-build only); network filesystems and native Git filters/LFS/
+working-tree-encoding are also unverified. There is no universal platform
+support claim.
+
+| OS | Architecture | CI runtime coverage at `fd94173` |
 |---|---|---|
-| Linux | x86_64, ARM64 | ✅ Tested |
-| macOS | x86_64, ARM64 (Apple Silicon) | ✅ Tested |
-| Windows | x86_64, ARM64 (WSL/Git Bash) | ✅ Tested |
+| Linux | amd64 (`x86_64`) | Tested in CI: full `go test -race ./...` incl. `./tests` |
+| Linux | arm64 | Unverified runtime (cross-build artifact only) |
+| macOS | arm64 (Apple Silicon) | Tested in CI: full `go test -race ./...` incl. `./tests` (no crash/power-loss model) |
+| macOS | amd64 (`x86_64`) | Unverified runtime (cross-build artifact only) |
+| Windows | amd64 (`x86_64`, WSL/Git Bash) | Partially tested: package tests only, `./tests` excluded, no `-race`; symlink/ACL/rename parity unverified |
+| Windows | arm64 | Unverified runtime (cross-build artifact only) |
+| BSD/other | — | Unverified runtime |
 
 ## Verifying a release
 

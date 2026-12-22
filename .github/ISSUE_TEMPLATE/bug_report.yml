@@ -27,7 +27,7 @@ body:
     attributes:
       label: scbake version
       description: Output of `scbake --version`.
-      placeholder: v0.5.2
+      placeholder: vX.Y.Z (paste `scbake --version` output)
     validations:
       required: true
   - type: dropdown
@@ -62,6 +62,8 @@ body:
         - Manifest (scbake.toml)
         - Template registry / pull
         - Schema validation
+        - Core engine
+        - CI / release / installer
         - Documentation
         - Not sure
     validations:

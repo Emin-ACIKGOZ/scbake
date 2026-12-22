@@ -4,21 +4,30 @@
 
 If you discover a security vulnerability, do **not** open a public issue or pull request.
 
-Instead, report it **privately** by contacting the project maintainer with:
+Instead, report it **privately** through
+[GitHub Security Advisories](https://github.com/Emin-ACIKGOZ/scbake/security/advisories/new)
+(the repository issue chooser's "Report a security vulnerability" link routes
+there). Include:
 - A clear description of the issue
 - Steps to reproduce, if applicable
 - Potential impact and affected versions
 
-You may use encrypted communication if preferred.
+Do not include secrets in public artifacts; private reporting is the supported
+channel.
 
 ## Scope
 
-This policy applies to:
-- Public APIs and exported behavior
-- Validation logic, safety guarantees, and concurrency controls
-- Middleware, adapters, and reflection helpers
+This policy applies to scbake's repository and release surface at `fd94173`:
+- CLI commands, flags, exit behavior, and output sanitization
+- Core engine, task/handler interfaces, and path-safety/transaction/recovery/locking behavior
+- Manifest loading/saving, schema allowlist, provenance, and committed base handling
+- Template resolution, registry config/pins/cache/pull, and archive extraction
+- External command/scaffold handling, child environment/stderr, and Git integration
+- Build, CI, release, and installer supply chain
 
-Issues caused by misuse outside documented guarantees are generally out of scope.
+Documented limitations, same-UID/same-user actors, and misuse outside documented
+guarantees are generally out of scope. Fuzz failure-artifact/triage automation
+remains deferred pending security-owner policy.
 
 ## Build provenance
 
