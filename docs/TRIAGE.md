@@ -29,8 +29,14 @@ best-effort, not a service-level guarantee.
 
 ### Area
 
-`area:cli`, `area:lang`, `area:templates`, `area:manifest`, `area:transaction`,
-`area:registry`, `area:schema`.
+`area:cli`, `area:lang`, `area:templates`, `area:tasks`, `area:core`,
+`area:transaction`, `area:manifest`, `area:registry`, `area:schema`,
+`area:docs`, `area:ci`.
+
+These align with the commit scopes in
+[COMMIT_MESSAGES.md](COMMIT_MESSAGES.md#scope), the ownership areas in
+[MAINTAINERS.md](../MAINTAINERS.md#areas), and
+[.github/CODEOWNERS](../.github/CODEOWNERS).
 
 ### Contribution
 
@@ -58,9 +64,10 @@ best-effort, not a service-level guarantee.
 ## Security issues
 
 Public issues are the wrong channel for vulnerabilities. The issue chooser routes
-reporters to **private vulnerability reporting** via GitHub Security Advisories; see
-[SECURITY.md](../.github/SECURITY.md). If a sensitive report arrives publicly, remove
-it from public view and continue privately.
+reporters to **private vulnerability reporting** via
+[GitHub Security Advisories](https://github.com/Emin-ACIKGOZ/scbake/security/advisories/new);
+see [SECURITY.md](../.github/SECURITY.md). If a sensitive report arrives
+publicly, remove it from public view and continue privately.
 
 ## Questions
 
@@ -86,5 +93,5 @@ with a comment explaining that they can be reopened with the requested informati
 
 - [SCOPE.md](SCOPE.md) — what belongs in core.
 - [COMMIT_MESSAGES.md](COMMIT_MESSAGES.md) — referencing issues from commits.
-- [FUZZING.md](FUZZING.md) — fuzzing targets and the conditional nightly program.
+- [FUZZING.md](FUZZING.md) — fuzzing targets and the merged-but-conditional nightly program.
 - [../.github/ISSUE_TEMPLATE/](../.github/ISSUE_TEMPLATE/) — the forms that feed triage.

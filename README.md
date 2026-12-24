@@ -34,55 +34,61 @@ graph LR
 - **Layered Composition**
   Projects are built by applying independent **layers** (language packs and tooling templates). You can **mix and match** templates to achieve the desired setup.
 
-- **Highly Configurable & Extensible**  
+- **Highly Configurable & Extensible**
   Designed for flexibility. If a language pack is missing, simply **add it**. If a template doesn't fit, you can **modify or replace it**. The handler interface simplifies extension.
 
 - **Built-in Rollback Safety**
   File and directory writes performed by scbake's file tasks are managed by a
-  transaction manager. A created regular file is removed only when a content
-  hash recorded by the transaction still matches its raw bytes; file-task writes
-  record that hash before writing, while declared command outputs, archive
-  destinations, and the manifest are recorded after their write. Created
-  directories are removed deepest-first and only when empty. Files those tasks
-  overwrite are restored from on-disk backups when a task or the manifest save
-  fails. External tool commands are opaque, so handlers declare the paths a
-  command may create or modify. Those paths are tracked before the command runs:
-  missing regular files are snapshotted after the command and removed only when
-  their content still matches, and existing regular files are backed up with
-  their content and mode. Tracking an existing directory does not snapshot its
-  contents. Zip extraction commands can also declare an archive whose entries
-  are validated and tracked individually before extraction, including nested
-  destinations and missing ancestors. Rollback covers project files, declared
-  manifests, and declared zip entries, not build state. Pre-existing dependency
-  trees such as `node_modules`, `.git` internals, non-zip extraction, and writes
-  outside declared paths remain outside the transaction; custom handlers must
-  declare their own paths. Repeated opaque writers and legacy journals can
-  leave conservative residue: unverifiable regular files are kept rather than
-  deleted. If a dependency install fails, delete the affected tree (for example
-  `node_modules`) and reinstall from `package.json`/`package-lock.json`; the
-  manifests are restored by rollback. SIGINT and SIGTERM cancel running tasks,
-  stop the child process, run the same rollback as an in-process error, and exit
-  130/143. SIGKILL and other abrupt process termination bypass deferred cleanup,
-  but the next run reports the interrupted transaction instead of treating it as
-  clean; `scbake recover` rolls it back from the on-disk journal.
+  transaction manager: created regular files are removed only on raw content-hash
+  match, created directories deepest-first only when empty, and overwritten files
+  are restored from on-disk backups. External commands are opaque, so handlers
+  declare paths a command may create or modify; tracking an existing directory
+  does not snapshot its contents. Rollback covers declared project files,
+  declared manifests, and declared zip entry destination paths, not build state,
+  pre-existing dependency trees such as `node_modules`, `.git` internals,
+  non-zip extraction, or writes outside declared paths. SIGINT/SIGTERM cancel
+  running tasks and run the normal rollback path, exiting 130/143; a signal that
+  arrives after commit still exits 130/143 even though state is committed.
+  SIGKILL and abrupt termination bypass deferred cleanup, but the next mutating
+  or consistency
+  command reports the interrupted transaction and `scbake recover` rolls it back
+  from the on-disk journal. This is process-crash ordering only, not a
+  power-loss durability guarantee: backup bytes and transaction/journal/commit
+  marker/manifest directory entries are not fsynced. Rollback restore overwrites the current
+  file without a current-byte/hash re-check, so external edits made during the
+  run are clobbered.
 
-- **Prioritized Execution**  
+- **Prioritized Execution**
   Tasks run in a defined order using **Priority Bands** (e.g., directory creation → language setup → universal config) to ensure dependencies are met.
 
 - **Governance File Templates**
   Generates common governance files: a license, code owners, security policy,
   and community documents.
 
-- **Custom Template Overrides (BYOT)**  
+- **Custom Template Overrides (BYOT)**
   Override any embedded `.tpl` file with your own version by passing `--template-dir` or setting the `SCBAKE_TEMPLATE_DIR` environment variable. Files in the override directory shadow the compiled-in defaults, enabling team-specific customizations without recompiling. The override directory is resolved and must exist before `new`, `apply`, `update`, or `drift --repair` starts, so a stale `SCBAKE_TEMPLATE_DIR` fails those commands instead of silently falling back to the built-in templates. Manifest entries pin that override's source hash so a later update without the same `--template-dir` refuses instead of reverting to a built-in template. The hash uses the canonical override path relative to the manifest root when both share a volume (falling back to the canonical absolute path across volumes), so clones and hosts with the same layout share one identity; path casing is preserved.
 
-- **Private Template Registries**  
-  Define named remote registries to host and distribute team templates. Use `scbake template registry add` to register a source, then `scbake template pull` to cache templates locally. The resolution chain checks **local overrides → configured registry cache → embedded defaults**, so you can layer customizations at every level. Only registries listed in `registries.json` participate: a cached template whose registry is not configured is never read, and removing a registry deletes its cached templates (a failed delete leaves inert `.evict-*` residue that is retried later). Registries can override files of built-in templates and language packs, but they cannot add new template or language names. Every registry override requires a trusted per-template SHA-256 tree digest supplied out of band (`registry add --pin`, first `pull --sha256`, or `template pin`), stored in `registries.json`; downloaded content is verified against that pin before caching, and resolution re-checks the pin, template name, configured version, and source URL against a freshly hashed cache tree. Mismatched content is rejected before caching, and stale or tampered caches fall through to the embedded default. Registry provenance records the supplying registry name, configured version (empty for an unversioned registry), and a verified cache identity over the tree hash and download source key. An update refuses when a re-pull or reconfiguration changes the version, name, content, or source URL unless it is explicitly reset; a literal configured version named `latest` remains distinct from an unversioned registry. Applying a pinned registry override whose content differs from the embedded default for a build-file template (Makefile, Maven `pom.xml` snippet, CI workflow, devcontainer, linter/build configuration, `Cargo.toml`, `go.mod`, and similar build files) emits a warning naming the registry, template, and output. The pin store, not cache metadata, is the trust root; see [docs/TEMPLATE_TRUST.md](docs/TEMPLATE_TRUST.md) for the trust model and accepted residual risk.
+- **Private Template Registries**
+  Define named remote registries to host and distribute team templates with
+  `scbake template registry add` and `scbake template pull`. Resolution checks
+  **local overrides → configured registry cache → embedded defaults**; only
+  registries listed in `registries.json` participate, and registries can override
+  files of built-in templates/language packs but cannot add names. Every registry
+  override requires an out-of-band SHA-256 tree digest pin stored in
+  `registries.json`; downloads and resolutions verify the pin, template name,
+  configured version, source URL, and freshly hashed cache tree, and mismatches
+  fall through rather than rendering unverified cache content. Pinned build-file
+  overrides emit an advisory stderr warning. scbake does **not** enforce
+  HTTPS/redirect/TLS policy (HTTP is accepted; default Go redirect policy
+  applies). The pin
+  store, not cache metadata, is the trust root. See
+  [docs/TEMPLATE_TRUST.md](docs/TEMPLATE_TRUST.md) for the trust model and
+  accepted residual risk.
 
-- **Template Schema & Input Validation**  
+- **Template Schema & Input Validation**
   Every template can declare its expected inputs in a `schema.json` embedded alongside its templates. Before a single task executes, scbake validates the manifest metadata and `--set` flags against all selected templates' schemas, catching missing required variables early.
 
-- **Explicit & Non-Interactive**  
+- **Explicit & Non-Interactive**
   No hidden prompts. Output is deterministic for fixed inputs and a fixed clock,
   except where a task fetches external content: `npm create vite@latest`,
   `go mod tidy`, and `start.spring.io` inherit upstream-version and network
@@ -131,7 +137,7 @@ against it, aborting if the checksums file is missing or the hash does not match
 > into `bash`: `master` is mutable, so the script can change between review and
 > execution. Download a pinned release (and verify it) instead.
 
-**See [INSTALLING.md](docs/INSTALLING.md)** for detailed instructions, troubleshooting, and alternative installation methods:
+**See [INSTALLING.md](docs/INSTALLING.md)** for detailed instructions, troubleshooting, alternative installation methods, and the tested-vs-unverified platform matrix:
 - Go Install
 - Manual download from GitHub Releases
 - Build from source
@@ -181,7 +187,10 @@ Because scbake is pre-1.0, a manifest schema bump must update this allowlist
 alongside `DefaultSbakeVersion`, the tests, and the docs. The gate validates
 the version string only; additive fields that do not change `scbake_version`
 still follow the downgrade warning under `unmanage`. There is no `doctor`
-command and no automatic migration.
+command and no automatic migration. Manifest
+`Save` writes a `0600` temp file and renames it over `scbake.toml`, so an
+existing manifest's mode/owner/ACL/xattrs are replaced and an in-root symlink
+manifest is replaced rather than followed.
 
 A TOML decode failure (syntax, value type, duplicate key, or invalid UTF-8)
 reports bounded, sanitized parser detail plus a single-line recovery step: fix
@@ -193,10 +202,13 @@ and non-regular-file errors keep their accurate cause and are not labeled as
 corrupt TOML. A fresh-target `scbake new` creates an isolated project and does
 not load a corrupt manifest in the parent directory.
 
-Mutating commands still acquire the documented root lock before loading the
+Mutating commands generally acquire the documented root lock before loading the
 manifest, so a busy lock keeps exit `75` precedence over manifest errors; a
 rejected load releases the lock without persistent `.scbake` residue or
-manifest changes. `apply`, `update`, and `new` do not print usage for
+manifest changes. Exceptions: `new` preflights Git, creates the directory and
+empty manifest, then locks; `apply --with git` runs its read-only Git preflight
+before locking; and `recover` returns without locking when no transaction state
+exists. `apply`, `update`, and `new` do not print usage for
 runtime/domain errors (including schema, corrupt-manifest, and busy errors).
 Their genuine CLI usage errors still print usage on stderr and exit `1`:
 unknown flags, wrong argument counts, invalid `--conflict-strategy`, and
@@ -207,7 +219,7 @@ and `-h` still exit `0` with help on stdout.
 
 ### `new`: Create a New Project
 
-Creates a new directory, bootstraps the `scbake.toml` manifest, and applies language packs and templates. 
+Creates a new directory, bootstraps the `scbake.toml` manifest, and applies language packs and templates.
 
 **Note:** Git initialization can be added via the `--with git` template. When the template will run, Git must be installed and able to resolve both the author and committer identity (`user.name`/`user.email`, or **both** the `GIT_AUTHOR_*` and `GIT_COMMITTER_*` environment pairs; either pair alone is not enough). When the template will run, a missing identity fails before anything is written, including in a dry run. The template is skipped with a notice when the target already contains `.git` (even a broken or dangling entry), when a `.git` entry exists in the target's nearest existing ancestor chain (the filesystem boundary root discovery uses), or when Git reports it inside a work tree; a skipped target needs no identity and exits 0. The ancestor check still applies when Git refuses to inspect the repository, for example with `GIT_CEILING_DIRECTORIES`, an empty or corrupt `.git`, or dubious ownership. `GIT_DIR` alone can make an unrelated target look like a work tree and cause a skip, but `GIT_DIR` together with `GIT_WORK_TREE` naming another repository is not detected: the target is not skipped and the template's Git commands commit into that other repository. Unset `GIT_DIR` and `GIT_WORK_TREE` (or run without them) whenever you use `--with git`. A bare repository has no `.git` entry and is not detected. At detectable boundaries, `scbake` does not create a nested repository.
 
@@ -279,7 +291,11 @@ Unlike `apply`, `update` reads *what was applied* from the manifest and runs no
 side-effecting commands (no `go mod init`, `npm install`, …), so it is safe to
 run repeatedly:
 
-- **Idempotent.** With no template change and no drift, it makes no writes.
+- **Idempotent in managed content, but not write-free.** With no template
+  change and no drift, `update` rewrites no managed template files; it still
+  persists `scbake.toml` via temp+rename (and refreshes recorded source
+  metadata) on every run. That manifest write is current behavior and a
+  limitation, not a no-write promise.
 - **Three-way merge.** A pristine copy of each managed file is kept under
   `.scbake-base/`; when both the template and your file changed, `update` merges
   non-overlapping edits. Overlapping edits are written to a `<file>.scbake-new`
@@ -417,11 +433,13 @@ plain CRLF is handled by hash and merge-input normalization.
 and a base whose normalized or raw hash no longer matches the ledger as
 `base-invalid` (blocking). Pass `--require-base` to make a missing base block,
 for example in CI that requires a complete committed base. Detection is
-read-only and lock-free and never backfills the base: a no-op `update` also does
-not backfill. On a clean tree,
-`scbake drift --repair --conflict-strategy overwrite` re-records the base as
-part of rewriting the file; preserve local edits first, because that strategy
-overwrites them and the default `merge` repair does not backfill.
+read-only and lock-free and never backfills the base. A no-op `update` also does
+not backfill a missing base for non-LICENSE managed files under `merge`; a
+clean `LICENSE` is base-repaired on any update/repair strategy, and on a clean
+tree `scbake drift --repair --conflict-strategy overwrite` re-records the base
+for non-LICENSE managed files as part of rewriting the file. Preserve local edits first,
+because `overwrite` overwrites them and the default `merge` repair does not
+backfill non-LICENSE bases.
 
 
 ### `drift`: Detect (and Repair) Changes to Managed Files
@@ -584,7 +602,7 @@ the limit is accepted and one byte or line above it is rejected.
   memory bound is claimed while those readers are deferred. The compliance
   `LICENSE` update/base-repair paths are bounded and fail closed as described
   above, but are excluded from strategy/fallback claims. The check-then-use
-  path race (SCB-002) remains; the bounded reader opens with the existing
+  path race remains; the bounded reader opens with the existing
   no-follow/non-regular checks, rejects statically oversized files from the
   opened handle before allocation, and re-checks growth with a `limit+1` read.
 
@@ -686,8 +704,9 @@ scbake unmanage --dry-run main.go
 
 A crash or `SIGKILL` can leave a transaction journal under
 `.scbake/tmp/`. The next `apply`, `update`, `accept`, `unmanage`,
-`drift --repair`, or `drift` refuses to treat that tree as clean. Roll the
-interrupted run back with:
+`drift --repair`, or `drift` (including their `--dry-run` paths where coded)
+refuses to treat that tree as clean; `list` and template commands do not read
+project transaction state. Roll the interrupted run back with:
 
 ```bash
 scbake recover [--force] [--discard] [<path>]
@@ -705,50 +724,65 @@ still running, so that transaction is refused even with `--force` or
 `--discard`. A legacy journal with no `owner_start` (or a malformed token)
 whose PID now belongs to a live process is refused by default; pass `--force`
 to treat that PID as stale and roll the transaction back from its backups, or
-`--discard` to delete it without restoring files. Use `--discard` only when the
-backups are known to be unusable; it deletes the transaction directory without
-restoring files. An interrupted `new` is removed as a whole after a successful
-recovery, matching the command's handled-error cleanup. Recovering a dead
-transaction also removes stale `scbake.toml.*.tmp` files left in the project
-root by a crashed manifest save; temps belonging to a live save are kept, and
-recovery stays read-only when no transaction exists. Owner liveness compares
-process start tokens on Linux (`/proc`), macOS (libSystem `sysctl`), and
-Windows (`GetProcessTimes`); other Unix platforms without a token (such as BSD)
-fall back to PID-only liveness, where a live PID is unverified and needs
-`--force` or `--discard`. The macOS and Windows paths are implemented and
-covered by platform tests in the suite, with runtime verification on those
-hosts pending CI.
-
+`--discard` to delete it without restoring files. `--force` is unsafe if an
+unverified live PID belongs to a still-running owner (it can roll back a live
+process's transaction); use it only when you know the owner is gone. A malformed
+journal fails closed unless you pass `--discard`; use `--discard` only when the
+backups are known unusable or for an explicit malformed-journal escape, because
+it deletes the transaction directory without restoring files. Committed dead
+transaction directories are skipped by `recover` (`ListPending`) and cleaned by
+the next `new` startup sweep, never rolled back. An interrupted `new` is removed
+as a whole after a successful recovery, matching the command's handled-error
+cleanup. Recovering a dead transaction also sweeps stale `scbake.toml.*.tmp`
+files left in the project root by a crashed manifest save. This sweep is narrow:
+a root temp without a dead transaction is retained, and a temp owned by a live
+or unverified-live PID is kept until that process exits or an explicit override;
+recovery stays read-only and creates no `.scbake` when no transaction exists.
+Owner liveness compares process start tokens on Linux (`/proc`), macOS
+(libSystem `sysctl`), and Windows (`GetProcessTimes`); other Unix platforms
+without a token (such as BSD) fall back to PID-only liveness, where a live PID
+is unverified and needs `--force` or `--discard`. CI runs the package suite on
+Linux, macOS, and Windows, but Windows excludes `./tests` and `-race`, and
+arm64/BSD runtime parity is unverified. Recovery ordering protects against process crashes; it
+is not a power-loss durability guarantee because backup bytes and directory
+entries are not fsynced.
 
 ### Concurrent Runs and Exit 75
 
 Mutating commands (`new`, `apply`, `update`, `accept`, `unmanage`,
 `drift --repair`, `recover`, and `recover --discard`) take a non-blocking
-exclusive advisory lock on `<root>/.scbake/lock` before loading the manifest and
-hold it through commit or rollback. The lock is scoped to the manifest root, so
-parallel subproject runs under one root serialize on the same file. If another scbake process already
-holds the lock, the command fails fast with exit **75** (`EX_TEMPFAIL`) and
-makes no project changes; retry after the active run finishes. One exception:
-`apply --with git` runs its read-only Git preflight before acquiring the lock,
-so a missing Git identity exits **1** even when the lock is busy; with a usable
-identity, a busy lock still exits **75**. `new` runs the same preflight and then
-creates the project directory and an empty manifest before locking: a missing
-identity exits **1** before the directory exists, while a busy failure can leave
-that bootstrap residue for you to retry or remove.
+exclusive advisory lock on `<root>/.scbake/lock` and hold it through commit or
+rollback. `recover` is an exception when no transaction state exists: it returns
+success without taking the lock or creating `.scbake`. `new` preflights Git,
+creates the directory and an empty manifest, and then takes the lock; `apply
+--with git` runs its read-only Git preflight before locking. Otherwise mutating
+commands lock before loading the manifest, so a busy lock keeps exit `75`
+precedence over manifest errors. The lock is scoped to the manifest root, so
+parallel subproject runs under one root serialize on the same file. If another
+scbake process already holds the lock, the command fails fast with exit **75**
+(`EX_TEMPFAIL`) and makes no project changes; retry after the active run
+finishes. `new` can leave bootstrap residue on a busy lock, and a crash after
+`mkdir`/empty-manifest creation but before the transaction journal leaves an
+orphan directory with no journal that `recover` cannot see.
 
 Read-only commands (`drift`, `list`, and template registry/cache commands) and
 every `--dry-run` run do not take the project lock, so they remain usable while
 a project writer is active. Template registry `add` and `remove` use a separate
-registry config lock described below. `drift` and `apply --dry-run` still refuse
-a tree with an interrupted transaction journal; `list` and template commands do
-not read project transaction state.
+registry config lock described below. `drift` and the `--dry-run` paths of
+`apply`, `update`, `accept`, `unmanage`, and `drift --repair` still refuse a
+tree with an interrupted transaction journal; `list` and template commands do
+not read project transaction state. The lock is advisory only for non-scbake
+writers, and bootstrap/recovery removal releases the lock before renaming the
+root, leaving a narrow release-before-rename race.
 
 The kernel releases the lock when the process exits, including a crash or
 `SIGKILL`; a leftover `.scbake/lock` file is harmless because the lock is kernel
 state, not file existence. Normal release removes the file and prunes an empty
 `.scbake` directory. The manifest modification-time check is retained as a
-fallback for non-scbake writers; the root lock is the primary scbake-vs-scbake
-concurrency guard.
+best-effort fallback for non-scbake writers, but it is process-global and
+in-process only, records mtime/absence only, misses deletion and same-mtime
+writes, and its `manifestStates` map is unbounded in long-lived processes.
+The root lock is the primary scbake-vs-scbake concurrency guard.
 
 Rollback verifies created paths before removing them. A created regular file is
 deleted only when a content hash recorded by the transaction still matches the
@@ -758,9 +792,13 @@ manifest are snapshotted after their write, so a file created once by an opaque
 writer remains removable. A created directory is removed deepest-first, and only
 when it is empty. Created regular files with no recorded hash, such as entries
 from a legacy journal, an interrupted write, or undeclared opaque output, are
-kept with a warning instead of being deleted. Non-empty directories are kept,
-and repeated opaque writers can make the recorded hash stale, leaving
-conservative residue rather than deleting unverified content.
+kept with a warning instead of being deleted. Warnings go to stderr only, do
+not block cleanup, and do not retain the journal/backups, so retained created
+paths become untracked residue that `recover` cannot revisit. Non-empty directories are kept, and
+repeated opaque writers can make the recorded hash stale, leaving conservative
+residue rather than deleting unverified content. Restoring a backed-up existing
+file overwrites current bytes without comparing external edits, so a concurrent
+non-scbake writer's changes are clobbered.
 
 
 ### `template registry`: Manage Remote Registries
@@ -873,21 +911,17 @@ pin write. Remote availability is not checked by a dry run.
 If `--registry` is omitted, all configured registries are tried in order.
 
 Every template override requires a trusted per-template SHA-256 tree digest.
-The first pull of a template needs either a pin preconfigured with
-`template registry add --pin`/`template pin`, or an out-of-band `--sha256`
-digest supplied on the command line; a pull without a pin fails before making a
-network request. Pull extraction into staging never executes archive contents.
-The staged tree is hashed (SHA-256, deterministic path/content framing) and
-verified against the trusted pin before anything is cached or recorded; a
-mismatch rejects the pull and leaves existing trusted content untouched. On
-success, a first `--sha256` pin is persisted in `registries.json`, and a sibling
-`<template>.manifest.json` records the template name, tree hash, configured
-version, and download-source key. Cache reuse and template resolution require
-the manifest name/version/source and freshly hashed tree to match the trusted
-config pin; forged cache trees/manifests, stale version/URL entries, and
-unpinned legacy caches are never rendered. See
-[docs/TEMPLATE_TRUST.md](docs/TEMPLATE_TRUST.md) for the trust boundary,
-workflow, and accepted residual risk.
+The first pull needs a preconfigured pin (`registry add --pin`/`template pin`)
+or an out-of-band `--sha256`; a pull without a pin fails before any network
+request. Pull extraction into staging never executes archive contents, hashes the
+staged tree, and verifies it against the trusted pin before caching or recording;
+a mismatch rejects the pull and leaves existing trusted content untouched. On
+success, a first `--sha256` pin is persisted in `registries.json` and a sibling
+`<template>.manifest.json` records cache provenance. Resolution and cache reuse
+require the configured pin, manifest name/version/source, and freshly hashed tree
+to match; forged, stale, or unpinned caches are never rendered. See
+[docs/TEMPLATE_TRUST.md](docs/TEMPLATE_TRUST.md) for the trust boundary and
+accepted residual risk, including transport/HTTPS/redirect limitations.
 
 Only configured registries participate in resolution: a cache entry whose
 registry is absent from `registries.json` is never read. `template registry
@@ -1015,10 +1049,11 @@ for the pinned version and maintainer refresh instructions.
 
 - **CreateTemplateTask**: Creates new files from templates using a 3-tier resolution chain: **local overrides** (`--template-dir`) → **registry cache** (configured registries only) → **embedded defaults** (compiled-in)
 - **AppendFileTask**: Appends content to existing files with idempotency checks
-- **ExecCommandTask**: Executes shell commands with optional output tracking
+- **ExecCommandTask**: Runs an external command directly (argv, **no shell interpretation**) with optional declared-path and zip-destination tracking; only `SCBAKE_REGISTRY_TOKEN_*` is scrubbed from the inherited environment, child stderr is captured raw up to 4 KiB in error strings, and archive tracking validates zip entry names/paths only
 - **CreateDirTask**: Creates directories with transaction tracking
 - **InsertXMLTask**: Modifies existing XML files by inserting fragments at specified paths
 - **ScaffoldTask**: Runs a project generator in an empty staging leaf and moves its output into the target, with a sentinel check and fail-closed collision preflight
+- **LicenseTask** (`pkg/templates/compliance`): Managed writer for `LICENSE` (SPDX snapshot, copyright year, base repair), replayed by `update`/`drift --repair`; see [docs/EXTENDING.md](docs/EXTENDING.md)
 
 ### Example: Modifying Existing XML Files
 

@@ -1,0 +1,8 @@
+scbake_version = "v0.3.0"
+future_top_field = "keep-me"
+
+[[projects]]
+name = "api"
+path = "."
+language = "go"
+future_project_field = "drop-me"

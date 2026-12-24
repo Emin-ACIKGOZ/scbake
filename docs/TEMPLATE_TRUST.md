@@ -6,8 +6,8 @@ files whose generated content may execute later when you build, lint, or run CI.
 scbake is not a sandbox and does not inspect the semantics of generated files.
 
 This document records what scbake verifies, how registry trust is pinned, what
-it warns about, and the accepted residual risk. It is the reference for
-`SCB-041` / issue #41.
+it warns about, and the accepted residual risk for template/registry trust. It is
+the reference for issue #41 and covers the template/registry trust boundary.
 
 ## Trust tiers
 
@@ -154,9 +154,13 @@ The following limits are explicit and accepted for the current design:
   byte-for-byte the tree you pinned; it does not prove the publisher is honest or
   that the content is safe. Obtain the digest through a trusted out-of-band
   channel (signed release notes, a trusted checkout, or an approved internal
-  source). If you pin a malicious digest, that content is accepted. Transport
-  security relies on HTTPS/TLS (and optional bearer tokens); scbake does not
-  implement detached archive signatures, registry PKI, or key management.
+  source). If you pin a malicious digest, that content is accepted. scbake does
+  **not** enforce transport security: the registry URL scheme is not validated,
+  HTTP is accepted (tests use loopback HTTP), Go's default redirect policy
+  applies (including possible downgrade/cross-host redirects), and there is no
+  custom TLS-minimum or proxy policy. Use HTTPS and trusted network controls
+  yourself; scbake does not implement detached archive signatures, registry
+  PKI, or key management.
 - **The pin store is the trust root.** Pins live in user-writable
   `registries.json` (`0600` by default) rather than beside the cache. This
   protects against cache tampering or a compromised cache directory, but an
@@ -164,6 +168,12 @@ The following limits are explicit and accepted for the current design:
   flags, or binaries with your user's permissions can change the pin as well.
   Stronger isolation requires a separate OS account, read-only managed config,
   or signed policy/key management outside the current product decision.
+- **Archive extraction limits are partial.** Pull extraction rejects symlinks,
+  hardlinks, devices, FIFOs, and escaping paths and applies a per-entry size cap,
+  but tar extraction can silently truncate an entry at that cap and has no
+  aggregate decompressed/entry-count/depth/ratio limit. Zip tracking in
+  `ExecCommandTask` validates entry names/paths only and trusts external
+  `unzip`.
 - **No semantic template validation.** XML well-formedness and template syntax
   are checked, but scbake does not reason about Maven executions/goals, CI
   commands, package scripts, container images, or other downstream execution

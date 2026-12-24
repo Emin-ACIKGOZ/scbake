@@ -25,7 +25,12 @@ public issues and must never include raw failing inputs or exploit details in
 public issue bodies.
 
 The build matrix is Linux, macOS, and Windows on amd64 and arm64: six
-artifacts. The binaries are test artifacts, not release binaries.
+artifacts. The binaries are test artifacts, not release binaries. Artifact
+existence is compile-only and does not imply runtime parity: CI runs the full
+`go test -v -race ./...` suite on Linux amd64 and macOS arm64, Windows amd64
+runs package tests only (excluding `./tests`, no `-race`), and arm64/BSD/other
+runtime targets are unverified. See [INSTALLING.md](INSTALLING.md#supported-platforms)
+for the platform matrix.
 
 ## When provenance is generated
 

@@ -5,12 +5,16 @@ phased-lean scheduled program selected by the GPM decision for issue #240. It is
 the policy and operator reference for the nightly workflow, corpus cache,
 failure handling, target contracts, and defect escalation.
 
-**Status: conditional.** The Phase 1 test-only targets and the Phase 2 workflow
-skeleton are present, but the program remains conditional on the owner approvals
-and gates listed in [Blocking gates](#blocking-gates) before the schedule is
-enabled, expanded, or any failure-artifact/triage automation is turned on. Do not
-treat this document as proof that the live GitHub Actions runtime, cache, or
-permissions have been verified on a hosted runner.
+**Status: merged workflow, conditional program.** The Phase 1 test-only targets
+and the Phase 2 workflow skeleton (including its `schedule` and
+`workflow_dispatch` triggers) are merged at `fd94173`. The program remains
+conditional: the owner approvals and gates listed in
+[Blocking gates](#blocking-gates) are unresolved open-owner items, failure-
+artifact/triage automation stays disabled, and expansion is not authorized.
+Do not treat this document or the merged workflow as proof that the live GitHub
+Actions runtime, cache, cold-compile time, or permissions have been verified on
+a hosted runner. These open items remain limitations/residuals of the current
+program.
 
 ## Relationship to pull-request CI
 
@@ -86,7 +90,7 @@ part of the allowlist.
   no production fix is bundled, and a strict "valid Go module path" oracle must
   not be added to this program until the separate workstream resolves the
   contract.
-- Archive extraction silent truncation (`SCB-019` / `SCB-020` in
+- Archive extraction silent truncation (`SCB-019`/`SCB-020` in
   `ExtractTarGz`) remains a separate known defect workstream and is not fixed or
   bundled here.
 
@@ -207,8 +211,9 @@ See the scheduled target list above for the package of each target.
 ## Failure artifacts, public triage, and security policy
 
 **Default policy (security-deferred):** scbake is a public repository and
-`.github/SECURITY.md` directs vulnerability reports to private disclosure. Until
-the security owner/maintainer records an explicit policy decision, there is **no
+[`.github/SECURITY.md`](../.github/SECURITY.md) directs vulnerability reports to
+private disclosure through GitHub Security Advisories. Until the
+security owner/maintainer records an explicit policy decision, there is **no
 automatic** raw failure artifact upload and no automatic public triage issue from
 the nightly workflow. The workflow:
 
@@ -313,8 +318,10 @@ GPM decision; elapsed time alone is not adoption.
 
 ## Blocking gates
 
-Per the conditional decision record, these gates must be recorded before the
-schedule is enabled/merged and before Phase 3 automation:
+Per the conditional decision record, these open-owner approvals/gates remain
+unresolved for the merged workflow and must be recorded before expansion or
+Phase 3 automation (and before treating the conditional program as fully
+approved):
 
 1. **Maintainer/decision owner (#240):** ratify the conditional acceptance
    wording/amendments: six Phase 1 targets; exclude/block `FuzzSanitizeModuleName`
@@ -345,6 +352,10 @@ schedule is enabled/merged and before Phase 3 automation:
    the 28-day/expansion review and docs links; confirm whether #241
    weak/template targets stay deferred; confirm no ClusterFuzzLite/OSS-Fuzz/PAT
    workflow now.
+
+These unresolved gates and the conditional status remain open. No workflow,
+production, or security-policy change is made by this documentation
+reconciliation.
 
 The first two consecutive lean nights should measure baseline collection,
 cold-compile time, wall time, cache size, and corpus growth; if median wall

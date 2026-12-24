@@ -27,8 +27,8 @@ What belongs in core, and what belongs in an extension, is defined in
   open a public issue for security problems.
 
 Triage labels and the review flow are described in [docs/TRIAGE.md](docs/TRIAGE.md).
-Fuzzing targets, the conditional nightly bounded-fuzz program, corpus policy, and
-defect escalation are described in [docs/FUZZING.md](docs/FUZZING.md).
+Fuzzing targets, the merged-but-conditional nightly bounded-fuzz program, corpus
+policy, and defect escalation are described in [docs/FUZZING.md](docs/FUZZING.md).
 
 ## AI usage
 
@@ -75,6 +75,9 @@ Useful commands:
   ```sh
   go test ./...
   ```
+- CI runs the full `go test -v -race ./...` suite on Linux and macOS; Windows
+  amd64 runs package tests only (excluding `./tests` and `-race`), and other
+  runtime platforms are unverified.
 - New behavior should include edge-case and failure-path coverage.
 - A regression test is expected for every bug fix.
 - PR CI remains seed-only and never runs `-fuzz`; see
