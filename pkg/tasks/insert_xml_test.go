@@ -966,3 +966,23 @@ func TestInsertXMLElement_NoWhitespaceOnlyLine(t *testing.T) {
 		t.Errorf("insertion produced invalid XML: %v\n%s", err, out)
 	}
 }
+
+// TestInsertXMLElement_InternalBlankLineNotWhitespaceOnly pins that a snippet
+// with an internal blank line does not emit a whitespace-only line.
+func TestInsertXMLElement_InternalBlankLineNotWhitespaceOnly(t *testing.T) {
+	const file = "<project>\n  <build>\n    <plugins>\n    </plugins>\n  </build>\n</project>\n"
+	const snippet = "<plugin>\n\n  <groupId>x</groupId>\n</plugin>"
+
+	out, err := insertXMLElement(file, "/project/build/plugins", snippet)
+	if err != nil {
+		t.Fatalf("insertXMLElement failed: %v", err)
+	}
+	for i, line := range strings.Split(out, "\n") {
+		if line != "" && strings.TrimSpace(line) == "" {
+			t.Errorf("line %d is whitespace-only: %q\n%s", i+1, line, out)
+		}
+	}
+	if err := validateXML(out); err != nil {
+		t.Errorf("insertion produced invalid XML: %v\n%s", err, out)
+	}
+}
