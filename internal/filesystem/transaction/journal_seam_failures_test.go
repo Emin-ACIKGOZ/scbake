@@ -17,7 +17,7 @@ import (
 // when the append-open seam fails, Track aborts before recording a backup,
 // removes the now-unreferenced backup file, and leaves the original untouched.
 // Serial seam swap; t.Cleanup restores the package variable.
-func TestTrackAbortsOnJournalAppendOpenFailure(t *testing.T) {
+func TestTrackAbortsOnJournalAppendOpenFailure(t *testing.T) { //nolint:cyclop // assertion-heavy fault-injection test
 	root := t.TempDir()
 	existing := filepath.Join(root, "config.yml")
 	const original = "original\n"
@@ -76,7 +76,7 @@ func (f *createRecordCloseFailFile) Close() error {
 // A create record whose Close fails after Write/Sync is durable, so
 // TrackWrite reports the close error while keeping the record and recovery
 // removes the created path. Serial seam swap; t.Cleanup restores the variable.
-func TestTrackWriteCloseErrorKeepsDurableCreateRecord(t *testing.T) {
+func TestTrackWriteCloseErrorKeepsDurableCreateRecord(t *testing.T) { //nolint:cyclop // assertion-heavy fault-injection test
 	root := t.TempDir()
 	created := filepath.Join(root, "created.txt")
 	content := []byte("created content\n")
