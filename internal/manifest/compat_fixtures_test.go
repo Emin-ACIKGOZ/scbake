@@ -16,11 +16,11 @@ import (
 // scbake.toml. Fixtures live under root testdata/compat/.
 func copyCompatFixture(t *testing.T, dir, name string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", name))
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", filepath.Clean(name)))
 	if err != nil {
 		t.Fatalf("reading compat fixture %s: %v", name, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, fileutil.ManifestFileName), data, fileutil.PrivateFilePerms); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, fileutil.ManifestFileName), data, fileutil.PrivateFilePerms); err != nil { //nolint:gosec // dir is t.TempDir()
 		t.Fatalf("writing manifest from compat fixture %s: %v", name, err)
 	}
 }

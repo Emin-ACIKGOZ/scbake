@@ -23,7 +23,7 @@ func TestCompatSaveReplacesManifestMode(t *testing.T) {
 	if err := os.WriteFile(path, []byte("existing\n"), fileutil.PrivateFilePerms); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
+	if err := os.Chmod(path, 0o644); err != nil { //nolint:gosec // pre-existing 0644 mode is needed to verify Save tightens it to 0600
 		t.Fatal(err)
 	}
 

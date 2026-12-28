@@ -17,13 +17,13 @@ import (
 // fd94173 (observed current behavior): Load and drift resolve the
 // committed base at .scbake-base and ignore a legacy .scbake/base tree, so the
 // missing committed base is reported as BaseMissing.
-func TestCompatFixtureLegacyBaseTreeNotRead(t *testing.T) {
+func TestCompatFixtureLegacyBaseTreeNotRead(t *testing.T) { //nolint:cyclop // assertion-heavy compatibility characterization test
 	root := t.TempDir()
-	fixture, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", "legacy-base.toml"))
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "testdata", "compat", "legacy-base.toml")) // #nosec G304 -- fixed repository fixture path
 	if err != nil {
 		t.Fatalf("reading legacy-base.toml fixture: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(root, fileutil.ManifestFileName), fixture, fileutil.PrivateFilePerms); err != nil {
+	if err := os.WriteFile(filepath.Join(root, fileutil.ManifestFileName), fixture, fileutil.PrivateFilePerms); err != nil { //nolint:gosec // root is t.TempDir()
 		t.Fatalf("copying legacy-base.toml fixture: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "Makefile"), []byte("all:\n"), fileutil.PrivateFilePerms); err != nil {
