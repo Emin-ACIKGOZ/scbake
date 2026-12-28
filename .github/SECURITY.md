@@ -17,7 +17,7 @@ channel.
 
 ## Scope
 
-This policy applies to scbake's repository and release surface at `fd94173`:
+This policy applies to scbake's current repository and release surface:
 - CLI commands, flags, exit behavior, and output sanitization
 - Core engine, task/handler interfaces, and path-safety/transaction/recovery/locking behavior
 - Manifest loading/saving, schema allowlist, provenance, and committed base handling

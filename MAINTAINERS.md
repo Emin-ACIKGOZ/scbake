@@ -12,9 +12,11 @@ so that additional maintainers can be added by editing one table (and the matchi
 
 ## Areas
 
-These areas align with the `area:*` labels in [docs/TRIAGE.md](docs/TRIAGE.md)
-and the commit scopes in [docs/COMMIT_MESSAGES.md](docs/COMMIT_MESSAGES.md#scope);
-[CODEOWNERS](.github/CODEOWNERS) mirrors the same paths.
+Except for cross-cutting preflight/platform utilities (which use the `area:*`
+label and commit scope of the affected component), these areas map to the
+`area:*` labels in [docs/TRIAGE.md](docs/TRIAGE.md) and commit scopes in
+[docs/COMMIT_MESSAGES.md](docs/COMMIT_MESSAGES.md#scope); [CODEOWNERS](.github/CODEOWNERS)
+lists the same paths.
 
 | Area | Path | Owner |
 | :--- | :--- | :---- |
@@ -27,7 +29,7 @@ and the commit scopes in [docs/COMMIT_MESSAGES.md](docs/COMMIT_MESSAGES.md#scope
 | Manifest | `internal/manifest/`, `internal/provenance/`, `internal/types/` | @Emin-ACIKGOZ |
 | Schema | `internal/schema/` | @Emin-ACIKGOZ |
 | Registry | `internal/templateregistry/` | @Emin-ACIKGOZ |
-| Preflight and platform | `internal/preflight/`, `internal/proc/`, `internal/util/`, `internal/version/`, `internal/ui/` | @Emin-ACIKGOZ |
+| Preflight and platform | `internal/preflight/`, `internal/proc/`, `internal/util/`, `internal/testutil/`, `internal/version/`, `internal/ui/` | @Emin-ACIKGOZ |
 | Docs and CI | `docs/`, `*.md`, `.github/`, `tests/` | @Emin-ACIKGOZ |
 
 ## Responsibilities

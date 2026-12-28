@@ -76,9 +76,10 @@ graph LR
   files of built-in templates/language packs but cannot add names. Every registry
   override requires an out-of-band SHA-256 tree digest pin stored in
   `registries.json`; downloads and resolutions verify the pin, template name,
-  configured version, source URL, and freshly hashed cache tree, and mismatches
-  fall through rather than rendering unverified cache content. Pinned build-file
-  overrides emit an advisory stderr warning. scbake does **not** enforce
+  configured version, source URL, and freshly hashed cache tree. A pull pin
+  mismatch rejects the pull; resolution skips mismatched or stale caches and
+  falls through to the next source rather than rendering unverified cache
+  content. Pinned build-file overrides emit an advisory stderr warning. scbake does **not** enforce
   HTTPS/redirect/TLS policy (HTTP is accepted; default Go redirect policy
   applies). The pin
   store, not cache metadata, is the trust root. See
