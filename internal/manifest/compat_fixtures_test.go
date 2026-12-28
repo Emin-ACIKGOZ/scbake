@@ -214,8 +214,8 @@ func TestCompatFixtureAdditiveFieldsRoundTrip(t *testing.T) {
 }
 
 // TestCompatFixtureLegacyRelativePathsPreserved pins fixture behavior
-// at fd94173: relative legacy project/template paths are not
-// rewritten on Load and the flat managed key loads inert.
+// at fd94173: relative legacy project/template paths are not rewritten on
+// Load, and an unmatched stored managed_files key is preserved verbatim.
 func TestCompatFixtureLegacyRelativePathsPreserved(t *testing.T) {
 	dir := t.TempDir()
 	copyCompatFixture(t, dir, "legacy-paths.toml")
@@ -230,11 +230,10 @@ func TestCompatFixtureLegacyRelativePathsPreserved(t *testing.T) {
 	if len(m.Templates) != 1 || m.Templates[0].Path != "./nested" {
 		t.Errorf("templates = %+v, want one path ./nested preserved", m.Templates)
 	}
-	const (
-		flatKey  = "svc/nested/.editorconfig"
-		flatHash = "0000000000000000000000000000000000000000000000000000000000000000"
-	)
-	if len(m.ManagedFiles) != 1 || m.ManagedFiles[flatKey] != flatHash {
-		t.Errorf("managed_files = %v, want flat key %q preserved inert", m.ManagedFiles, flatKey)
+	// Neither a legacy project-relative key nor the scoped nested/.editorconfig
+	// key for ./nested: assert Load preserves bytes without rebasing keys.
+	const storedKey = "svc/nested/.editorconfig"
+	if len(m.ManagedFiles) != 1 || m.ManagedFiles[storedKey] != "0000000000000000000000000000000000000000000000000000000000000000" {
+		t.Errorf("managed_files = %v, want key %q preserved verbatim", m.ManagedFiles, storedKey)
 	}
 }
