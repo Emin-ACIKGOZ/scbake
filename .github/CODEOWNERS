@@ -37,6 +37,7 @@
 /internal/preflight/         @Emin-ACIKGOZ
 /internal/proc/              @Emin-ACIKGOZ
 /internal/util/              @Emin-ACIKGOZ
+/internal/testutil/          @Emin-ACIKGOZ
 /internal/version/           @Emin-ACIKGOZ
 /internal/ui/                @Emin-ACIKGOZ
 

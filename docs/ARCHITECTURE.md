@@ -731,6 +731,7 @@ scbake/
 │   ├── provenance/            # canonical source descriptor grammar
 │   ├── schema/                # schema.json parse + metadata validation
 │   ├── templateregistry/      # registry config, pull, cache resolution, eviction
+│   ├── testutil/              # shared test helpers
 │   ├── types/                 # Task/Handler/TaskContext, Manifest, priority
 │   ├── ui/                    # CLI output
 │   ├── util/                  # sanitization, filelock, fileutil/path/archive
