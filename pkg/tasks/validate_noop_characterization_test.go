@@ -38,4 +38,7 @@ func TestScaffoldTaskValidateNoOpCharacterization(t *testing.T) {
 	if err := task.Validate(tc); err != nil {
 		t.Fatalf("Validate() = %v, want nil no-op", err)
 	}
+	if err := task.Execute(tc); err == nil {
+		t.Fatal("Execute() without an active transaction succeeded, want failure")
+	}
 }
