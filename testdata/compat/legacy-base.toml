@@ -1,0 +1,8 @@
+scbake_version = "v0.3.0"
+
+[[templates]]
+name = "makefile"
+path = "."
+
+[managed_files]
+"Makefile" = "dadd6bd529dc891f2252764150177c3d2ef3124745fcab282c4a12ed797f6e47"
