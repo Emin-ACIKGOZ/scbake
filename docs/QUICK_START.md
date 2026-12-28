@@ -133,15 +133,19 @@ can commit into that repository.
 | **go_linter** | go | golangci-lint config |
 | **maven_linter** | spring | Checkstyle for Spring/Java |
 | **svelte_linter** | svelte | ESLint for Svelte (requires `npm`) |
+| **community** | all | `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`, and `GOVERNANCE.md` |
+| **compliance** | all | `SECURITY.md`, `dependabot.yml`, `.github/CODEOWNERS`, and `LICENSE` from the embedded SPDX snapshot (requires `--license` and `--copyright-holder`) |
 | **devcontainer** | all | VS Code dev container |
 
-`scbake list templates` also shows each template's description, supported
-languages, required binaries/flags, and `--set` keys. A language-specific
-template selected for a different project language fails before any task runs;
-add `--force` to print a warning and apply it anyway. Templates that declare
-neither supported-language metadata nor a compatibility predicate (including
-simple custom handlers) are treated as compatible with every language; a
-handler's compatibility predicate takes precedence over its metadata.
+`scbake list templates` shows all 10 templates with each template's description,
+supported languages, required binaries/flags, and `--set` keys; the same table
+with priority bands is in the [README](../README.md#tooling-templates). A
+language-specific template selected for a different project language fails
+before any task runs; add `--force` to print a warning and apply it anyway.
+Templates that declare neither supported-language metadata nor a compatibility
+predicate (including simple custom handlers) are treated as compatible with
+every language; a handler's compatibility predicate takes precedence over its
+metadata.
 
 ## Dry-Run (Preview Without Changes)
 

@@ -51,16 +51,32 @@ pre-1.0 mapping (see [Breaking changes](#breaking-changes-and-the-0x-rule)).
 
 ## Scope
 
-A scope **MAY** be provided to add context. For scbake, prefer one of the areas below
-(the same areas used by [CODEOWNERS](../.github/CODEOWNERS) and issue triage):
+A scope **MAY** be provided to add context. Prefer one of the areas below;
+these align with the `area:*` labels in [TRIAGE.md](TRIAGE.md) and the ownership
+areas in [MAINTAINERS.md](../MAINTAINERS.md) and
+[.github/CODEOWNERS](../.github/CODEOWNERS):
 
-`cmd`, `lang`, `templates`, `tasks`, `core`, `transaction`, `manifest`, `registry`,
-`schema`, `docs`, `ci`.
+| Commit scope | Issue area label | Primary paths |
+| :----------- | :--------------- | :------------ |
+| `cli` | `area:cli` | `cmd/` |
+| `lang` | `area:lang` | `pkg/lang/` |
+| `templates` | `area:templates` | `pkg/templates/` |
+| `tasks` | `area:tasks` | `pkg/tasks/` |
+| `core` | `area:core` | `internal/core/`, `internal/drift/`, `internal/merge/` |
+| `transaction` | `area:transaction` | `internal/filesystem/`, `internal/util/filelock/` |
+| `manifest` | `area:manifest` | `internal/manifest/`, `internal/provenance/`, `internal/types/` |
+| `registry` | `area:registry` | `internal/templateregistry/` |
+| `schema` | `area:schema` | `internal/schema/` |
+| `docs` | `area:docs` | `docs/`, `*.md` |
+| `ci` | `area:ci` | `.github/`, `tests/` |
+
+Other narrow scopes remain allowed by commitlint, but prefer this set so commit
+history, triage labels, and ownership stay aligned.
 
 ```
 fix(registry): search nested template subdirectories on pull
 feat(templates)!: require schema.json for template variables
-docs(commit): add commit message conventions
+docs: add commit message conventions
 ```
 
 ## Description
@@ -102,8 +118,11 @@ Indicate a breaking change **either** with `!` before the colon **or** with a
 ```
 feat(manifest)!: rename [project] table to [projects]
 
-BREAKING CHANGE: existing scbake.toml files use [project]; run `scbake migrate`.
+BREAKING CHANGE: existing scbake.toml files use [project]; rename the table to
+[[projects]] manually (there is no migrate or doctor command).
 ```
+
+There is no automatic migration or `scbake migrate`/`scbake doctor` command.
 
 ## Examples
 
@@ -112,7 +131,7 @@ docs: correct spelling of CHANGELOG
 ```
 
 ```
-fix(tasks): restore backed-up files in LIFO order on rollback
+fix(tasks): keep modified created files on rollback
 ```
 
 ```
@@ -136,9 +155,13 @@ each step can be tested in isolation.
 
 ## Enforcement
 
-Commit messages are **not** yet enforced mechanically. `commitlint` against
-`@commitlint/config-conventional` is planned for CI so that non-conforming messages
-fail before merge. Until then, reviewers check messages during review.
+Commit messages are enforced in pull-request CI by
+[`.github/workflows/commitlint.yml`](../.github/workflows/commitlint.yml), which
+runs `@commitlint/config-conventional` with `commitlint.config.mjs` (Dependabot
+subjects are skipped/ignored as configured). Non-conforming messages fail the
+required check before merge; reviewers still check that the description and
+body accurately explain context. Release versioning and pre-1.0 breaking-change
+policy are summarized in [RELEASING.md](../.github/RELEASING.md).
 
 ## References
 

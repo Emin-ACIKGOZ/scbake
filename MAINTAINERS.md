@@ -12,18 +12,25 @@ so that additional maintainers can be added by editing one table (and the matchi
 
 ## Areas
 
+Except for cross-cutting preflight/platform utilities (which use the `area:*`
+label and commit scope of the affected component), these areas map to the
+`area:*` labels in [docs/TRIAGE.md](docs/TRIAGE.md) and commit scopes in
+[docs/COMMIT_MESSAGES.md](docs/COMMIT_MESSAGES.md#scope); [CODEOWNERS](.github/CODEOWNERS)
+lists the same paths.
+
 | Area | Path | Owner |
 | :--- | :--- | :---- |
 | CLI | `cmd/` | @Emin-ACIKGOZ |
 | Language packs | `pkg/lang/` | @Emin-ACIKGOZ |
 | Tooling templates | `pkg/templates/` | @Emin-ACIKGOZ |
 | Tasks | `pkg/tasks/` | @Emin-ACIKGOZ |
-| Core engine | `internal/core/` | @Emin-ACIKGOZ |
-| Transactions | `internal/filesystem/` | @Emin-ACIKGOZ |
-| Manifest | `internal/manifest/` | @Emin-ACIKGOZ |
+| Core engine | `internal/core/`, `internal/drift/`, `internal/merge/` | @Emin-ACIKGOZ |
+| Transactions | `internal/filesystem/`, `internal/util/filelock/` | @Emin-ACIKGOZ |
+| Manifest | `internal/manifest/`, `internal/provenance/`, `internal/types/` | @Emin-ACIKGOZ |
 | Schema | `internal/schema/` | @Emin-ACIKGOZ |
 | Registry | `internal/templateregistry/` | @Emin-ACIKGOZ |
-| Docs | `docs/`, `*.md` | @Emin-ACIKGOZ |
+| Preflight and platform | `internal/preflight/`, `internal/proc/`, `internal/util/`, `internal/testutil/`, `internal/version/`, `internal/ui/` | @Emin-ACIKGOZ |
+| Docs and CI | `docs/`, `*.md`, `.github/`, `tests/` | @Emin-ACIKGOZ |
 
 ## Responsibilities
 
